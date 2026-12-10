@@ -62,6 +62,14 @@ export interface SimProps {
   shock?: readonly [target: string, chance: number]
   /** A wire that only conducts while at least this hot (thermal switch). */
   gate?: number
+  /** Diode: only passes sparks in this direction (it takes them from the opposite side). */
+  diode?: 'up' | 'down' | 'left' | 'right'
+  /** Control wire: its sparks flip neighbouring switches (see `flip`). */
+  ctrl?: boolean
+  /** Becomes this element when a control wire next to it sparks (stateful switch). */
+  flip?: string
+  /** Air next to this element turns into it with this chance per step, biased downwards (lightning). */
+  grow?: number
 }
 
 export interface ElementDef {
@@ -73,6 +81,8 @@ export interface ElementDef {
   blurb: string
   /** Absent for tools that are not simulated (box, eraser). */
   sim?: SimProps
+  /** Not listed in the dock (still searchable by id): the second state of a switch. */
+  hidden?: boolean
 }
 
 export const CATEGORIES: readonly Category[] = [
@@ -763,6 +773,156 @@ export const ELEMENTS: readonly ElementDef[] = [
     },
   },
   {
+    id: 'ctrlwire',
+    name: 'Signal wire',
+    category: 'circuit',
+    color: '#4fb3c9',
+    blurb: 'Carries sparks like copper, and each pulse flips any Switch it touches.',
+    sim: {
+      kind: 'solid',
+      heatCap: 1.2,
+      density: 23,
+      conduct: 0.9,
+      temp: 293,
+      hot: [1350, 'lava'],
+      electric: 'wire',
+      ctrl: true,
+      fill: 1,
+    },
+  },
+  {
+    id: 'switch',
+    name: 'Switch',
+    category: 'circuit',
+    color: '#8c4a4a',
+    blurb:
+      'A latch. Off: blocks current. A pulse from a Signal wire flips it; again flips it back.',
+    sim: {
+      kind: 'solid',
+      heatCap: 1.2,
+      density: 23,
+      conduct: 0.5,
+      temp: 293,
+      hot: [1400, 'lava'],
+      flip: 'switch-on',
+      fill: 1,
+    },
+  },
+  {
+    id: 'switch-on',
+    name: 'Switch (on)',
+    category: 'circuit',
+    hidden: true,
+    color: '#4ac26b',
+    blurb: 'A latched-on switch: conducts like copper until flipped back.',
+    sim: {
+      kind: 'solid',
+      heatCap: 1.2,
+      density: 23,
+      conduct: 0.5,
+      temp: 293,
+      hot: [1400, 'lava'],
+      electric: 'wire',
+      flip: 'switch',
+      glow: 0.06,
+      fill: 1,
+    },
+  },
+  {
+    id: 'diode-right',
+    name: 'Diode →',
+    category: 'circuit',
+    color: '#d8b04a',
+    blurb: 'One-way wire: sparks enter on the left and leave on the right, never back.',
+    sim: {
+      kind: 'solid',
+      heatCap: 1.2,
+      density: 23,
+      conduct: 0.7,
+      temp: 293,
+      hot: [1400, 'lava'],
+      electric: 'wire',
+      diode: 'right',
+      fill: 1,
+    },
+  },
+  {
+    id: 'diode-left',
+    name: 'Diode ←',
+    category: 'circuit',
+    color: '#d8b04a',
+    blurb: 'One-way wire pointing left.',
+    sim: {
+      kind: 'solid',
+      heatCap: 1.2,
+      density: 23,
+      conduct: 0.7,
+      temp: 293,
+      hot: [1400, 'lava'],
+      electric: 'wire',
+      diode: 'left',
+      fill: 1,
+    },
+  },
+  {
+    id: 'diode-up',
+    name: 'Diode ↑',
+    category: 'circuit',
+    color: '#d8b04a',
+    blurb: 'One-way wire pointing up.',
+    sim: {
+      kind: 'solid',
+      heatCap: 1.2,
+      density: 23,
+      conduct: 0.7,
+      temp: 293,
+      hot: [1400, 'lava'],
+      electric: 'wire',
+      diode: 'up',
+      fill: 1,
+    },
+  },
+  {
+    id: 'diode-down',
+    name: 'Diode ↓',
+    category: 'circuit',
+    color: '#d8b04a',
+    blurb: 'One-way wire pointing down.',
+    sim: {
+      kind: 'solid',
+      heatCap: 1.2,
+      density: 23,
+      conduct: 0.7,
+      temp: 293,
+      hot: [1400, 'lava'],
+      electric: 'wire',
+      diode: 'down',
+      fill: 1,
+    },
+  },
+  {
+    id: 'bolt',
+    name: 'Lightning',
+    category: 'circuit',
+    color: '#dfe9ff',
+    blurb:
+      'Paint a dot high up: a branching bolt strikes downwards, sparking wires and igniting things.',
+    sim: {
+      kind: 'solid',
+      heatCap: 0.3,
+      density: 23,
+      conduct: 0.9,
+      temp: 3000,
+      electric: 'source',
+      hold: { min: 2600 },
+      decay: ['air', 80 / 4096],
+      grow: 0.95,
+      pressure: 0.3,
+      glow: 1,
+      fill: 1,
+    },
+  },
+  {
     id: 'hydrogen',
     name: 'Hydrogen',
     category: 'gas',
@@ -966,7 +1126,7 @@ export function getElement(id: string): ElementDef | undefined {
 }
 
 export function elementsIn(category: CategoryId): ElementDef[] {
-  return ELEMENTS.filter((e) => e.category === category)
+  return ELEMENTS.filter((e) => e.category === category && !e.hidden)
 }
 
 /** Case-insensitive search by name, id or category; prefix matches rank first. */

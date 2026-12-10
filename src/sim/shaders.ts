@@ -13,7 +13,7 @@
  */
 
 const COMMON = /* wgsl */ `
-const ES: u32 = 28u;
+const ES: u32 = 30u;
 const AMBIENT_CELL: u32 = 75008u; // 293 << 8
 
 fn hash(x: u32) -> u32 {
@@ -366,14 +366,53 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   // spark on), 13..1 = recovering (refractory, so a pulse runs one way), 0 = idle. A spark moves
   // one cell per step. Sources count as permanently live; loads glow but never pass sparks on.
   var mom = mom_of(c);
+  // Switch: a control wire that just sparked (charge 15 lasts exactly one step) flips the latch.
+  let flipTo = elems[t * ES + 28u];
+  if (flipTo > 0u) {
+    for (var n = 0u; n < 4u; n++) {
+      let nc = nb[n];
+      if ((elems[ty(nc) * ES + 22u] & 128u) != 0u && mom_of(nc) == 15u) { t = flipTo; break; }
+    }
+  }
+  // Lightning: air next to a bolt cell grows more bolt, mostly downwards, but only from a single
+  // neighbour so the bolt stays a thin branching line instead of a blob.
+  if (t == 0u) {
+    var parents = 0u;
+    var gp = 0.0;
+    var gt = 0u;
+    for (var n = 0u; n < 4u; n++) {
+      let tn = ty(nb[n]);
+      let g = elems[tn * ES + 29u];
+      if (g > 0u) {
+        parents++;
+        gt = tn;
+        gp = f32(g) * select(select(0.07, 0.01, n == 1u), 1.0, n == 0u);
+      }
+    }
+    // Diagonal bolt cells count too, so only the tip of a line grows (no blobs).
+    var near = parents;
+    for (var k = 0u; k < 4u; k++) {
+      let dx = select(-1, 1, (k & 1u) != 0u);
+      let dy = select(-1, 1, (k & 2u) != 0u);
+      if (elems[ty(cell_at(x + dx, y + dy, W, H)) * ES + 29u] > 0u) { near++; }
+    }
+    if (parents == 1u && near <= 2u && f32(rnd(&s) & 255u) < gp) { t = gt; }
+  }
   let eflags = elems[t * ES + 22u];
   if ((eflags & 2u) != 0u) {
     var live = false;
+    // A diode (flag bits 4-6) takes sparks only from the side opposite its direction, and hands
+    // them only to the cell it points at.
+    let myDir = (eflags >> 4u) & 7u;
     for (var n = 0u; n < 4u; n++) {
+      if (myDir != 0u && n != ((myDir - 1u) ^ 1u)) { continue; }
       let nc = nb[n];
       let nf = elems[ty(nc) * ES + 22u];
       if ((nf & 4u) != 0u) { live = true; }
-      if ((nf & 2u) != 0u && (nf & 8u) == 0u && mom_of(nc) >= 14u) { live = true; }
+      if ((nf & 2u) != 0u && (nf & 8u) == 0u && mom_of(nc) >= 14u) {
+        let nd = (nf >> 4u) & 7u;
+        if (nd == 0u || (nd - 1u) == (n ^ 1u)) { live = true; }
+      }
     }
     let gate = elems[t * ES + 27u];
     if (gate > 0u && T < gate) { live = false; mom = 0u; }
@@ -533,7 +572,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else if ((selfFlags & 4u) == 0u && m >= 14u) {
       charge = 1.0;
       rgb = mix(rgb, vec3<f32>(0.78, 0.94, 1.0), 0.85);
-    } else if ((selfFlags & 4u) != 0u) {
+    } else if ((selfFlags & 4u) != 0u && glow < 0.5) {
       rgb = rgb + vec3<f32>(0.1, 0.35, 0.18) * (0.5 + 0.5 * sin(time * 4.0 + seed * 20.0));
     }
   }
@@ -541,7 +580,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   // Heat tint: hot matter glows red-orange, cold matter picks up a blue cast.
   if (t != 0u) {
     let hot = clamp((T - 650.0) / 800.0, 0.0, 1.0);
-    rgb = mix(rgb, vec3<f32>(1.0, 0.5, 0.14), hot * 0.5) + vec3<f32>(0.12, 0.04, 0.0) * hot;
+    let plasma = (selfFlags & 4u) != 0u && glow > 0.5;
+    rgb = select(mix(rgb, vec3<f32>(1.0, 0.5, 0.14), hot * 0.5) + vec3<f32>(0.12, 0.04, 0.0) * hot, rgb * 1.25, plasma);
     let cold = clamp((255.0 - T) / 70.0, 0.0, 1.0);
     rgb = mix(rgb, vec3<f32>(0.72, 0.9, 1.0), cold * 0.3);
   } else {
@@ -573,7 +613,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       let d2 = f32(dx * dx + dy * dy);
       let w = e * exp(-d2 * 0.16);
       var tint = unpack_rgb(elems[nt * ES + 4u]);
-      tint = mix(tint, vec3<f32>(1.0, 0.45, 0.12), hotg * 0.6);
+      let nplasma = (nf & 4u) != 0u && g > 0.5;
+      tint = mix(tint, vec3<f32>(1.0, 0.45, 0.12), select(hotg * 0.6, 0.0, nplasma));
       if (nlive > 0.0) { tint = select(vec3<f32>(0.6, 0.85, 1.0), vec3<f32>(1.0, 0.9, 0.55), (nf & 8u) != 0u); }
       halo += tint * w;
     }
@@ -768,7 +809,7 @@ ${COMMON}
 @group(0) @binding(4) var<storage, read> air : array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read_write> sense : array<f32>;
 
-var<workgroup> sh : array<f32, 768>;
+var<workgroup> sh : array<f32, 1024>;
 
 @compute @workgroup_size(64, 1, 1)
 fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) {
@@ -781,7 +822,18 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid
   let r = bodies[b * 2u + 1u];
   let c = cos(r.x);
   let sn = sin(r.x);
-  var acc = array<f32, 12>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+  var acc = array<f32, 16>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+  // Which way is down on the grid (y grows downwards), and how far the body reaches along it.
+  let gm = params[16];
+  var fd = vec2<f32>(0.0, 1.0);
+  if (gm == 1u) { fd = vec2<f32>(0.0, -1.0); }
+  else if (gm == 2u) { fd = vec2<f32>(-1.0, 0.0); }
+  else if (gm == 3u) { fd = vec2<f32>(1.0, 0.0); }
+  else if (gm >= 4u) {
+    let toC = vec2<f32>(f32(W) * 0.5, f32(H) * 0.5) - a.xy;
+    fd = toC / max(length(toC), 0.001) * select(1.0, -1.0, gm == 5u);
+  }
+  let ext = a.z * abs(dot(vec2<f32>(c, sn), fd)) + select(a.w, a.z, a.w < 0.0) * abs(dot(vec2<f32>(-sn, c), fd));
   let hh = select(a.w, a.z, a.w < 0.0);
   for (var k = t; k < 256u; k += 64u) {
     let l = vec2<f32>(((f32(k % 16u) + 0.5) / 8.0 - 1.0) * a.z, ((f32(k / 16u) + 0.5) / 8.0 - 1.0) * hh);
@@ -808,17 +860,22 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid
     acc[8] += av.z * d.y;
     acc[9] += f32(temp_of(cell));
     acc[10] += select(0.0, 1.0, temp_of(cell) > 600u);
+    // Bearing: how much of the body's lowest third rests in loose powder.
+    if (dot(d, fd) > 0.33 * ext) {
+      acc[12] += 1.0;
+      acc[13] += select(0.0, 1.0, kind == 1u);
+    }
   }
-  for (var k = 0u; k < 12u; k++) { sh[k * 64u + t] = acc[k]; }
+  for (var k = 0u; k < 16u; k++) { sh[k * 64u + t] = acc[k]; }
   workgroupBarrier();
   for (var st = 32u; st > 0u; st = st / 2u) {
     if (t < st) {
-      for (var k = 0u; k < 12u; k++) { sh[k * 64u + t] += sh[k * 64u + t + st]; }
+      for (var k = 0u; k < 16u; k++) { sh[k * 64u + t] += sh[k * 64u + t + st]; }
     }
     workgroupBarrier();
   }
   if (t == 0u) {
-    for (var k = 0u; k < 12u; k++) { sense[b * 12u + k] = sh[k * 64u]; }
+    for (var k = 0u; k < 16u; k++) { sense[b * 16u + k] = sh[k * 64u]; }
   }
 }
 `
@@ -830,6 +887,7 @@ ${COMMON}
 @group(0) @binding(1) var<storage, read> params : array<u32>;
 @group(0) @binding(2) var<storage, read> air : array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> stats : array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read> elems : array<u32>;
 
 var<workgroup> hist : array<atomic<u32>, 64>;
 
@@ -843,8 +901,12 @@ fn main(
   if (li < 64u) { atomicStore(&hist[li], 0u); }
   workgroupBarrier();
   if (gid.x < W && gid.y < H) {
-    let t = ty(cells[gid.y * W + gid.x]);
+    let cell = cells[gid.y * W + gid.x];
+    let t = ty(cell);
     if (t < 64u) { atomicAdd(&hist[t], 1u); }
+    // Live (sparking) wires and bolts, for the crackle of the sound engine.
+    let ef = elems[t * ES + 22u];
+    if ((ef & 2u) != 0u && (ef & 8u) == 0u && mom_of(cell) >= 14u) { atomicAdd(&stats[66], 1u); }
   }
   let AW = W / 4u;
   if (gid.x < AW && gid.y < H / 4u) {

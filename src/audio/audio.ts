@@ -38,6 +38,8 @@ class AudioEngine {
   private lastBoom = 0
   private lastPeak = 0
   private lastAmbient = 0
+  private lastBolt = 0
+  private lastSwitch = -1
 
   /** Must be called from a user gesture (browsers keep audio suspended until then). */
   unlock(): void {
@@ -76,6 +78,8 @@ class AudioEngine {
     this.layers.lava = this.loop('brown', 'lowpass', 0)
     this.layers.wind = this.loop('white', 'bandpass', 0)
     this.layers.steam = this.loop('white', 'highpass', 0)
+    this.layers.hum = this.loop('white', 'bandpass', 120)
+    this.layers.hum.filter.Q.value = 14
   }
 
   setEnabled(on: boolean): void {
@@ -296,6 +300,29 @@ class AudioEngine {
     if (iron) this.tone({ freq: 760, type: 'triangle', gain: 0.07 * s, decay: 0.3 })
   }
 
+  /** A lightning strike: a sharp crack followed by rolling thunder. */
+  thunder(): void {
+    if (!this.ready()) return
+    this.burst({ type: 'highpass', freq: 2500, gain: 0.55, decay: 0.09 })
+    this.tone({ freq: 90, to: 30, type: 'sawtooth', gain: 0.2, decay: 0.4, delay: 0.02 })
+    this.burst({
+      type: 'lowpass',
+      freq: 900,
+      sweepTo: 60,
+      gain: 0.8,
+      decay: 2.2,
+      brown: true,
+      delay: 0.12,
+    })
+  }
+
+  /** A switch latching on or off. */
+  latch(on: boolean): void {
+    if (!this.ready()) return
+    this.tone({ freq: on ? 2100 : 1500, type: 'square', gain: 0.05, decay: 0.018 })
+    this.burst({ type: 'bandpass', freq: 3200, q: 2, gain: 0.12, decay: 0.02 })
+  }
+
   splash(speed: number): void {
     if (!this.ready()) return
     const s = Math.min(1, speed / 25)
@@ -327,6 +354,8 @@ class AudioEngine {
     set('lava', 0.4 * sat(lava, 900), 140)
     set('water', 0.025 * sat(water, 5000), 1500)
     set('steam', 0.05 * sat(steam, 600), 4200)
+    const live = stats.live
+    set('hum', 0.06 * sat(live, 120), 100 + 40 * sat(live, 400))
     set('wind', 0.2 * Math.min(1, stats.peakWind * 1.6), 250 + stats.peakWind * 900)
 
     if (on) {
@@ -343,6 +372,28 @@ class AudioEngine {
           delay: Math.random() * dt,
         })
       }
+      // Sparks: sharp little zaps, more of them the more wire is carrying current.
+      let z = sat(live, 60) * 22 * dt
+      while (z > 0 && Math.random() < z) {
+        z -= 1
+        this.burst({
+          type: 'bandpass',
+          freq: 2500 + Math.random() * 5000,
+          q: 4,
+          gain: 0.05 + Math.random() * 0.09,
+          decay: 0.006 + Math.random() * 0.012,
+          delay: Math.random() * dt,
+        })
+      }
+      // Lightning striking, and switches clicking.
+      const bolts = simCount(stats, 'bolt')
+      if (bolts >= 3 && this.lastBolt < 3) this.thunder()
+      this.lastBolt = bolts
+      const sw = simCount(stats, 'switch-on')
+      if (this.lastSwitch >= 0 && sw !== this.lastSwitch && Math.abs(sw - this.lastSwitch) < 40) {
+        this.latch(sw > this.lastSwitch)
+      }
+      this.lastSwitch = sw
       // Bubbling water: sparse blips.
       if (Math.random() < sat(water, 8000) * dt * 5) {
         const f = 300 + Math.random() * 600

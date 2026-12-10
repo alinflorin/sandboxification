@@ -84,6 +84,8 @@ export interface BodySense {
   /** Mean temperature (K) and fraction of very hot samples. */
   temperature: number
   hotFraction: number
+  /** Fraction (0..1) of the body's lowest third that rests in loose powder. */
+  bearing: number
 }
 
 /** Cheap world statistics for the sound engine. */
@@ -92,10 +94,12 @@ export interface WorldStats {
   counts: Uint32Array
   peakPressure: number
   peakWind: number
+  /** Electric parts currently carrying a spark. */
+  live: number
 }
 
 export const MAX_BODIES = 32
-const SENSE_STRIDE = 12
+const SENSE_STRIDE = 16
 
 function pair<T>(f: (p: 0 | 1) => T): [T, T] {
   return [f(0), f(1)]
@@ -133,6 +137,7 @@ export class Simulation {
     counts: new Uint32Array(64),
     peakPressure: 0,
     peakWind: 0,
+    live: 0,
   }
   private readonly initCells: Uint32Array
   private cur = 0
@@ -287,11 +292,12 @@ export class Simulation {
       return cs
     })
     this.stats = pair((p) => {
-      const cs = make(`stats${p}`, STATS_WGSL, { cells: 0, params: 1, air: 2, stats: 3 })
+      const cs = make(`stats${p}`, STATS_WGSL, { cells: 0, params: 1, air: 2, stats: 3, elems: 4 })
       cs.setStorageBuffer('cells', this.cells[p])
       cs.setStorageBuffer('params', this.params)
       cs.setStorageBuffer('air', this.airs[p])
       cs.setStorageBuffer('stats', this.statsBuf)
+      cs.setStorageBuffer('elems', elems)
       return cs
     })
     this.tick = make('tick', TICK_WGSL, { counter: 0 })
@@ -468,6 +474,7 @@ export class Simulation {
             gradY: f[o + 8]! / gy,
             temperature: f[o + 9]! / SAMPLES,
             hotFraction: f[o + 10]! / SAMPLES,
+            bearing: f[o + 12]! > 0 ? f[o + 13]! / f[o + 12]! : 0,
           })
         }
         this.senseOut = out
@@ -507,6 +514,7 @@ export class Simulation {
           counts: u.slice(0, 64),
           peakPressure: f[64]!,
           peakWind: f[65]!,
+          live: u[66]!,
         }
       })
       .catch(() => {})

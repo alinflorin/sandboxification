@@ -30,6 +30,9 @@ import type { BodySense, BodyState } from './sim/simulation.ts'
 let worldHeight = 0
 let worldWidth = 0
 
+/** Sand bearing capacity in crate-density units: lighter bodies rest on sand, heavier ones sink. */
+const BEARING_CAPACITY = 11
+
 /** World gravity in world units/s². The world is 2D, so only Y matters. */
 const GRAVITY = -30
 
@@ -533,6 +536,24 @@ export function applyGridForces(sense: readonly BodySense[], dt: number): void {
     if (up > 0) {
       const at = new Vector3(pos.x + s.centroidX * CELL, pos.y - s.centroidY * CELL, 0)
       body.applyForce(fallDir(pos).scale(-up), at)
+    }
+
+    // Bearing: loose sand under the body's lowest third carries its weight (grains lock up under
+    // load), up to a capacity. Light bodies come to rest on a pile; very dense ones, like iron,
+    // exceed it and keep sinking slowly. Only the part buoyancy has not already supplied is added,
+    // so a body never rises out of sand just because it touches it.
+    if (s.bearing > 0) {
+      const support = Math.min(1, (s.bearing * BEARING_CAPACITY) / c.def.density)
+      const extra = Math.max(0, m * g * support - Math.max(0, up))
+      if (extra > 0) body.applyForce(fallDir(pos).scale(-extra), pos)
+      // Dry friction against the grains: sliding sideways on a pile is slow.
+      const along = fallDir(pos)
+      const lat = new Vector3(
+        v.x - along.x * (v.x * along.x + v.y * along.y),
+        v.y - along.y * (v.x * along.x + v.y * along.y),
+        0,
+      )
+      body.applyForce(lat.scale(-m * 5 * s.bearing), pos)
     }
 
     // Drag: thick media (sand) resist more than water.

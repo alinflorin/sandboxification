@@ -1,7 +1,7 @@
 import { ELEMENTS } from './elements.ts'
 
 /** Words per element in the GPU element table. Keep in sync with the WGSL (`ES`). */
-export const ELEMENT_STRIDE = 28
+export const ELEMENT_STRIDE = 30
 export const AMBIENT_K = 293
 export const MAX_K = 4095
 
@@ -33,7 +33,7 @@ export const F = {
   /** Air pressure above which the cell turns into `burstTo` (0 = never). */
   burstP: 20,
   burstTo: 21,
-  /** Bit 0: porous (air passes through a solid). Bit 1: electric. Bit 2: source. Bit 3: load. */
+  /** Bit 0: porous. Bit 1: electric. Bit 2: source. Bit 3: load. Bits 4-6: diode direction + 1 (up, down, left, right). Bit 7: control wire. */
   flags: 22,
   /** How strongly wind pushes this element, 0..255. */
   windK: 23,
@@ -44,6 +44,10 @@ export const F = {
   shockP: 26,
   /** Thermal switch: only conducts at or above this temperature (0 = always). */
   gateK: 27,
+  /** Becomes this element when a control wire next to it sparks (0 = never). */
+  flipTo: 28,
+  /** Air next to this element turns into it with this chance (0..255) per step. */
+  grow: 29,
 } as const
 
 const KIND_ID = { powder: 1, liquid: 2, gas: 3, solid: 4 } as const
@@ -131,13 +135,17 @@ export function buildElementTable(): Uint32Array {
       (s.porous ? 1 : 0) |
       (s.electric ? 2 : 0) |
       (s.electric === 'source' ? 4 : 0) |
-      (s.electric === 'load' ? 8 : 0)
+      (s.electric === 'load' ? 8 : 0) |
+      (s.diode ? (['up', 'down', 'left', 'right'].indexOf(s.diode) + 1) << 4 : 0) |
+      (s.ctrl ? 128 : 0)
     t[o + F.joule] = Math.min(255, Math.round(s.joule ?? 0))
     if (s.shock) {
       t[o + F.shockTo] = resolve(s.shock[0])
       t[o + F.shockP] = byte(s.shock[1])
     }
     t[o + F.gateK] = s.gate ?? 0
+    if (s.flip) t[o + F.flipTo] = resolve(s.flip)
+    t[o + F.grow] = byte(s.grow ?? 0)
     // Light things (gases) are shoved around easily, heavy things barely at all.
     t[o + F.windK] =
       s.kind === 'solid' ? 0 : byte(Math.min(1, 1.6 / (1 + Math.max(0, s.density) / 3)))

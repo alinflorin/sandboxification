@@ -197,6 +197,18 @@ async function main() {
   })
 
   if (import.meta.env.DEV) (window as unknown as { sim: Simulation }).sim = sim
+  if (import.meta.env.DEV) {
+    // Dev helper: window.draw('wire', x0, y0, x1, y1, radius) paints a line of cells.
+    ;(window as unknown as { draw: unknown }).draw = (
+      id: string,
+      x0: number,
+      y0: number,
+      x1: number,
+      y1: number,
+      radius = 0,
+    ) =>
+      pendingPaints.push({ x0, y0, x1, y1, radius, shape: 'circle', simId: simIdOf(id) ?? 0 })
+  }
   if (import.meta.env.DEV) void import('./debug.ts').then((m) => m.setupDebug(scene))
   engine.runRenderLoop(() => {
     scene.render()
