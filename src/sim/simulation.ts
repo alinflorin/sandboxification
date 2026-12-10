@@ -23,6 +23,7 @@ import {
   buildElementTable,
   buildRuleTable,
   buildRules,
+  RULE_STRIDE,
 } from './tables.ts'
 
 export interface PaintRequest {
@@ -165,7 +166,7 @@ export class Simulation {
     ruleBuf.update(rules)
     this.paramsU32[0] = width
     this.paramsU32[1] = height
-    this.paramsU32[3] = rules.length / 4
+    this.paramsU32[3] = rules.length / RULE_STRIDE
 
     this.params = new StorageBuffer(engine, 128)
     const airBytes = (width / 4) * (height / 4) * 16

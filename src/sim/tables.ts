@@ -162,7 +162,19 @@ export interface Rule {
   to: string
   /** ...with this chance per step (0..1, resolution 1/256 applied to a 1-in-4 neighbour pick). */
   p: number
+  /** Environment conditions: the cell's own temperature (K) and the local air pressure. */
+  minT?: number
+  maxT?: number
+  minP?: number
+  maxP?: number
+  /** Heat released (+) or absorbed (-) by the reaction, in K for the reacting cell. */
+  heat?: number
 }
+
+/** Words per rule in the GPU rule table: a, b, to, p, minT, maxT, pressure range, heat. */
+export const RULE_STRIDE = 8
+const penc = (v: number | undefined) =>
+  v === undefined ? 0 : Math.round(Math.min(127, Math.max(-127, v))) + 128
 
 const DISSOLVABLE = ['stone', 'wood', 'sand', 'gravel', 'salt', 'ice', 'moss', 'ash', 'frost']
 
@@ -182,7 +194,8 @@ export function buildRules(): Rule[] {
     rules.push({ a: 'fire', b: w, to: 'smoke', p: 0.35 })
     rules.push({ a: 'ember', b: w, to: 'ash', p: 0.3 })
   }
-  // Flammables catch fire next to flames, embers and lava (on top of ordinary heat conduction).
+  // Flammables catch fire next to flames, embers, lava, sparks, lightning and blasts (on top of
+  // ordinary heat conduction). Burning releases heat.
   const fuel: Record<string, number> = {
     oil: 0.4,
     wood: 0.05,
@@ -191,10 +204,17 @@ export function buildRules(): Rule[] {
     fuse: 0.5,
     coal: 0.03,
   }
-  const igniter: Record<string, number> = { fire: 1, ember: 0.5, lava: 0.6 }
+  const igniter: Record<string, number> = {
+    fire: 1,
+    ember: 0.5,
+    lava: 0.6,
+    spark: 0.5,
+    bolt: 0.9,
+    blast: 0.8,
+  }
   for (const [f, pf] of Object.entries(fuel)) {
     for (const [i, pi] of Object.entries(igniter)) {
-      rules.push({ a: f, b: i, to: 'fire', p: Math.min(1, pf * pi) })
+      rules.push({ a: f, b: i, to: 'fire', p: Math.min(1, pf * pi), heat: 25 })
     }
   }
   // Lava quenched by water cools straight into obsidian.
@@ -202,6 +222,7 @@ export function buildRules(): Rule[] {
   rules.push({ a: 'lava', b: 'saltwater', to: 'obsidian', p: 0.35 })
   // Explosives detonate on contact with flame, embers, lava, sparks, or a neighbouring blast.
   for (const x of ['boomdust', 'nitrogel']) {
+    rules.push({ a: x, b: 'bolt', to: 'blast', p: 1 })
     for (const [i, pi] of Object.entries({
       fire: 0.6,
       ember: 0.4,
@@ -237,16 +258,64 @@ export function buildRules(): Rule[] {
   rules.push({ a: 'aether', b: 'lumen', to: 'air', p: 0.05 })
   // Void erases anything that touches it.
   rules.push({ a: '*', b: 'void', to: 'air', p: 1 })
+  environmentRules(rules)
   return rules
 }
 
+/**
+ * Reactions that depend on the environment (temperature, air pressure) or that trade heat, in the
+ * spirit of The Powder Toy: acid eats metals, salt melts ice, plants only grow in mild weather,
+ * pressure turns steam to water and coal to diamond, flames die in a vacuum.
+ */
+function environmentRules(rules: Rule[]): void {
+  const add = (r: Rule) => rules.push(r)
+  // Acid corrodes metals and masonry (faster when warm), bubbling off hydrogen and warming up.
+  for (const m of ['steel', 'wire', 'rust', 'brick', 'concrete', 'clay', 'cement', 'coal', 'thermite']) {
+    add({ a: m, b: 'acid', to: m === 'steel' || m === 'wire' ? 'hydrogen' : 'air', p: 0.05, heat: 15 })
+    add({ a: m, b: 'acid', to: m === 'steel' || m === 'wire' ? 'hydrogen' : 'air', p: 0.12, minT: 340, heat: 15 })
+    add({ a: 'acid', b: m, to: 'air', p: 0.04 })
+  }
+  // Acid is diluted by water.
+  add({ a: 'acid', b: 'water', to: 'water', p: 0.01, heat: 10 })
+  // Salt melts ice and snow (and takes the heat for it): the classic freezing mixture.
+  for (const c of ['ice', 'snow', 'frost']) {
+    add({ a: c, b: 'salt', to: 'water', p: 0.06, heat: -30 })
+    add({ a: 'salt', b: c, to: 'air', p: 0.03 })
+  }
+  // Dry ice flash-freezes water and boils off into CO2.
+  add({ a: 'water', b: 'dryice', to: 'ice', p: 0.08, heat: -30 })
+  add({ a: 'dryice', b: 'water', to: 'co2', p: 0.1 })
+  // Rust and cement set faster in the warm.
+  add({ a: 'steel', b: 'water', to: 'rust', p: 0.02, minT: 320 })
+  add({ a: 'cement', b: 'water', to: 'concrete', p: 0.1, minT: 320, heat: 12 })
+  // Moss only grows in mild weather; it eats CO2.
+  add({ a: 'moss', b: 'moss', to: 'frost', p: 0.01, maxT: 255 })
+  add({ a: 'co2', b: 'moss', to: 'air', p: 0.03 })
+  // Warm mud dries back into clay.
+  add({ a: 'mud', b: 'air', to: 'clay', p: 0.01, minT: 315 })
+  // Pressure: steam squeezed hard condenses; coal squeezed hot becomes diamond; flames and
+  // embers go out in a vacuum, and a pressure wave blows a small flame out.
+  add({ a: 'steam', b: 'steam', to: 'water', p: 0.2, minP: 30, heat: 15 })
+  add({ a: 'coal', b: 'coal', to: 'diamond', p: 0.05, minP: 60, minT: 700 })
+  add({ a: 'fire', b: '*', to: 'smoke', p: 0.25, maxP: -12 })
+  add({ a: 'fire', b: '*', to: 'smoke', p: 0.15, minP: 90 })
+  add({ a: 'ember', b: '*', to: 'ash', p: 0.2, maxP: -12 })
+  // Lava cooks sand into glass.
+  add({ a: 'sand', b: 'lava', to: 'glass', p: 0.02 })
+}
+
 export function buildRuleTable(rules: Rule[] = buildRules()): Uint32Array {
-  const t = new Uint32Array(Math.max(1, rules.length) * 4)
+  const t = new Uint32Array(Math.max(1, rules.length) * RULE_STRIDE)
   rules.forEach((r, i) => {
-    t[i * 4] = r.a === '*' ? 255 : resolve(r.a)
-    t[i * 4 + 1] = resolve(r.b)
-    t[i * 4 + 2] = resolve(r.to)
-    t[i * 4 + 3] = Math.round(Math.min(1, r.p) * 255)
+    const o = i * RULE_STRIDE
+    t[o] = r.a === '*' ? 255 : resolve(r.a)
+    t[o + 1] = r.b === '*' ? 255 : resolve(r.b)
+    t[o + 2] = resolve(r.to)
+    t[o + 3] = Math.round(Math.min(1, r.p) * 255)
+    t[o + 4] = r.minT ?? 0
+    t[o + 5] = r.maxT ?? 0
+    t[o + 6] = penc(r.minP) | (penc(r.maxP) << 8)
+    t[o + 7] = Math.round(Math.min(100, Math.max(-100, r.heat ?? 0))) + 128
   })
   return t
 }

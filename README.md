@@ -61,3 +61,7 @@ Major decisions are recorded in [CLAUDE.md](CLAUDE.md) (decisions log) and summa
 ### Performance notes
 
 The simulation skips idle air: `react` and `move` return early where a cell or block is identical idle air, which is most of the world. In dev, `window.sim.skip = { air, move, react, render }` switches single passes off to see what each costs.
+
+### Environment-aware reactions
+
+Reactions can depend on temperature and air pressure and can trade heat (salt melts ice and chills it, acid eats metal faster when warm, steam under pressure condenses, coal under extreme pressure and heat becomes diamond, flames die in a vacuum). Wind also cools exposed hot matter. See `environmentRules()` in `src/sim/tables.ts`.

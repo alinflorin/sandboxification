@@ -341,13 +341,19 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let kn = conduct_of(ty(nb[n]));
     dT += min(kc, kn) * RATE * (f32(temp_of(nb[n])) - f32(T0));
   }
-  let v = f32(T0) + dT * (f32(elems[t * ES + 16u]) / 255.0);
+  // Wind carries heat away: matter touching moving air cools (or warms) toward ambient faster.
+  let av = air[(gid.y / 4u) * (Wu / 4u) + gid.x / 4u];
+  var conv = 0.0;
+  if (t != 0u && (ty(nb[0]) == 0u || ty(nb[1]) == 0u || ty(nb[2]) == 0u || ty(nb[3]) == 0u)) {
+    conv = (f32(T0) - 293.0) * min(0.05, length(av.xy) * 0.012);
+  }
+  let v = f32(T0) + (dT - conv) * (f32(elems[t * ES + 16u]) / 255.0);
   let fl = floor(v);
   let frac = f32(rnd(&s) & 1023u) / 1024.0;
   var T = u32(clamp(fl + select(0.0, 1.0, frac < v - fl), 0.0, 4095.0));
 
   // Local air pressure: raises the boiling point (pressure cooker), lowers it in a vacuum.
-  let pr = air[(gid.y / 4u) * (Wu / 4u) + gid.x / 4u].z;
+  let pr = av.z;
 
   // Phase changes.
   let hiT = elems[t * ES + 5u];
@@ -368,8 +374,21 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let nt = ty(nb[rnd(&s) & 3u]);
   let rc = params[3];
   for (var r = 0u; r < rc; r++) {
-    if ((rules[r * 4u] == t || rules[r * 4u] == 255u) && rules[r * 4u + 1u] == nt && (rnd(&s) & 255u) < rules[r * 4u + 3u]) {
-      t = rules[r * 4u + 2u];
+    let o = r * 8u;
+    let ra = rules[o];
+    if (ra != t && ra != 255u) { continue; }
+    let rb = rules[o + 1u];
+    if (rb != nt && rb != 255u) { continue; }
+    // Environment conditions: own temperature and local air pressure (0 = no limit).
+    let tHi = rules[o + 5u];
+    if (T < rules[o + 4u] || (tHi > 0u && T > tHi)) { continue; }
+    let pc = rules[o + 6u];
+    let pMin = pc & 255u;
+    let pMax = (pc >> 8u) & 255u;
+    if ((pMin > 0u && pr < f32(i32(pMin) - 128)) || (pMax > 0u && pr > f32(i32(pMax) - 128))) { continue; }
+    if ((rnd(&s) & 255u) < rules[o + 3u]) {
+      t = rules[o + 2u];
+      T = u32(clamp(i32(T) + i32(rules[o + 7u]) - 128, 0, 4095));
       break;
     }
   }

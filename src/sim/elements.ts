@@ -1324,6 +1324,22 @@ export const ELEMENTS: readonly ElementDef[] = [
     },
   },
   {
+    id: 'diamond',
+    name: 'Diamond',
+    category: 'solid',
+    color: '#a8f0ff',
+    blurb: 'Coal squeezed hot under huge pressure. Nothing dissolves it.',
+    sim: {
+      kind: 'solid',
+      heatCap: 3,
+      density: 30,
+      conduct: 0.9,
+      temp: 293,
+      glow: 0.12,
+      fill: 1,
+    },
+  },
+  {
     id: 'box',
     name: 'Box',
     category: 'rigid',

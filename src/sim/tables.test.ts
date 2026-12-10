@@ -9,6 +9,7 @@ import {
   buildRuleTable,
   buildRules,
   simIdOf,
+  RULE_STRIDE,
 } from './tables.ts'
 
 const off = (id: string) => simIdOf(id)! * ELEMENT_STRIDE
@@ -52,7 +53,7 @@ describe('GPU tables', () => {
   it('builds valid rules', () => {
     const rules = buildRules()
     const table = buildRuleTable(rules)
-    expect(table.length).toBe(rules.length * 4)
+    expect(table.length).toBe(rules.length * RULE_STRIDE)
     const ids = ELEMENTS.filter((e) => e.sim).map((e) => simIdOf(e.id))
     expect(ids.every((id) => id !== undefined && id > 0)).toBe(true)
   })
