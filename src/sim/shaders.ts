@@ -841,12 +841,40 @@ fn unpack_rgb(c: u32) -> vec3<f32> {
   return vec3<f32>(f32(c & 255u), f32((c >> 8u) & 255u), f32((c >> 16u) & 255u)) / 255.0;
 }
 
+// Does this cell emit light (and so need the bloom gather around it)?
+fn is_emitter(nc: u32) -> bool {
+  let nt = ty(nc);
+  if (nt == 0u) { return false; }
+  if (elems[nt * ES + 13u] != 0u || temp_of(nc) > 800u) { return true; }
+  let nf = elems[nt * ES + 22u];
+  if ((nf & 2u) != 0u) {
+    let nm = mom_of(nc);
+    if ((nf & 8u) != 0u) { return nm > 0u; }
+    if ((nf & 4u) == 0u && nm >= 14u) { return true; }
+  }
+  return false;
+}
+
+var<workgroup> tileEmit : atomic<u32>;
+
 @compute @workgroup_size(8, 8, 1)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) li: u32, @builtin(workgroup_id) wid: vec3<u32>) {
   let W = i32(params[0]);
   let H = i32(params[1]);
   let x = i32(gid.x);
   let y = i32(gid.y);
+  // Tile scan: is there any emitter within bloom reach (16x16 around this 8x8 tile)?
+  if (li == 0u) { atomicStore(&tileEmit, 0u); }
+  workgroupBarrier();
+  for (var k = li; k < 256u; k += 64u) {
+    let sx = i32(wid.x) * 8 - 4 + i32(k & 15u);
+    let sy = i32(wid.y) * 8 - 4 + i32(k >> 4u);
+    if (sx >= 0 && sy >= 0 && sx < W && sy < H) {
+      if (is_emitter(cells[u32(sy * W + sx)])) { atomicOr(&tileEmit, 1u); }
+    }
+  }
+  workgroupBarrier();
+  let bloomOn = atomicLoad(&tileEmit) != 0u;
   if (x >= W || y >= H) { return; }
   let time = f32(params[14]) * 0.05;
 
@@ -901,7 +929,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   // Bloom: light bleeding from nearby emitters (glow elements and anything very hot).
   var halo = vec3<f32>(0.0);
   // Every other cell in each direction (25 taps instead of 81); weights are rescaled below.
-  for (var by = -2; by <= 2; by++) {
+  for (var by = -2; by <= 2 && bloomOn; by++) {
     for (var bx = -2; bx <= 2; bx++) {
       let dx = bx * 2;
       let dy = by * 2;
@@ -934,6 +962,24 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   var catch_ = 1.0;
   if (t != 0u) { catch_ = select(0.35, 0.0, glow > 0.0 || T > 800.0 || charge > 0.0); }
   rgb = rgb + halo * 0.32 * catch_;
+
+  // Surface lighting: matter exposed to open air above catches light, undersides and
+  // buried cells fall into shade, which gives piles and liquids a soft 2.5D relief.
+  if (t != 0u && glow == 0.0 && kind != 3u) {
+    let up = select(0u, ty(cells[u32((y - 1) * W + x)]), y > 0);
+    let dn = select(0u, ty(cells[u32((y + 1) * W + x)]), y < H - 1);
+    let lf = select(0u, ty(cells[u32(y * W + x - 1)]), x > 0);
+    var shade = 1.0;
+    if (up == 0u) { shade += 0.16; }
+    if (dn == 0u && up != 0u) { shade -= 0.1; }
+    if (lf == 0u) { shade += 0.05; }
+    if (up != 0u && dn != 0u) { shade -= 0.05; }
+    rgb = rgb * shade;
+    // Liquids get a moving specular glint along their free surface.
+    if (kind == 2u && up == 0u) {
+      rgb = rgb + vec3<f32>(0.18, 0.2, 0.22) * pow(0.5 + 0.5 * sin(f32(x) * 0.35 + time * 2.5), 6.0);
+    }
+  }
 
   // Subtle vignette-free background gradient so empty space isn't flat.
   if (t == 0u) { rgb = rgb + vec3<f32>(0.0, 0.015, 0.03) * (1.0 - f32(y) / f32(H)); }
@@ -981,6 +1027,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let ey = min(y, H - 1 - y);
   if (min(ex, ey) < 2) { rgb = rgb + vec3<f32>(0.10, 0.09, 0.16); }
 
+  // Soft shoulder tonemap (keeps hot highlights from clipping flat) plus a little dither.
+  let over = max(rgb - vec3<f32>(0.8), vec3<f32>(0.0));
+  rgb = min(rgb, vec3<f32>(0.8)) + vec3<f32>(0.2) * (over / (over + vec3<f32>(0.2)));
+  let dith = fract(sin(dot(vec2<f32>(f32(x), f32(y)), vec2<f32>(12.9898, 78.233))) * 43758.5453) - 0.5;
+  rgb = rgb + vec3<f32>(dith / 255.0);
   textureStore(tex, vec2<i32>(x, H - 1 - y), vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0));
 }
 `
