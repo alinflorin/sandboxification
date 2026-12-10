@@ -10,4 +10,7 @@ body {
   height: 100%;
   display: block;
   touch-action: none;
+  outline: none; /* no focus ring on click */
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }

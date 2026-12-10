@@ -4,6 +4,8 @@ import havokWasmUrl from '@babylonjs/havok/lib/esm/HavokPhysics.wasm?url'
 import { HavokPlugin } from '@babylonjs/core/Physics/v2/Plugins/havokPlugin'
 import { PhysicsAggregate } from '@babylonjs/core/Physics/v2/physicsAggregate'
 import { PhysicsShapeType } from '@babylonjs/core/Physics/v2/IPhysicsEnginePlugin'
+// Side-effect import: defines Scene.enablePhysics / getPhysicsEngine (not pulled in by the v2 component alone).
+import '@babylonjs/core/Physics/joinedPhysicsEngineComponent'
 import '@babylonjs/core/Physics/v2/physicsEngineComponent'
 import { Vector3 } from '@babylonjs/core/Maths/math.vector'
 import { Color3 } from '@babylonjs/core/Maths/math.color'
@@ -14,7 +16,8 @@ import type { Scene } from '@babylonjs/core/scene'
 /** Loads the Havok WASM and enables physics on the scene. */
 export async function enablePhysics(scene: Scene): Promise<void> {
   const havok = await HavokPhysics({ locateFile: () => havokWasmUrl })
-  scene.enablePhysics(new Vector3(0, -9.81, 0), new HavokPlugin(true, havok))
+  const ok = scene.enablePhysics(new Vector3(0, -9.81, 0), new HavokPlugin(true, havok))
+  if (!ok || !scene.getPhysicsEngine()) throw new Error('Failed to enable Havok physics.')
 }
 
 /** Static ground plane. */
