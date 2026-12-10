@@ -83,7 +83,21 @@ async function main() {
 
   const painter = new Painter(canvas, world, (kind, x, y) => {
     const p = world.worldFromCell(x, y)
-    if (!spawnBox(scene, p, kind)) toast('Too many crates: clear some first.', { kind: 'warning' })
+    const spawn = () => {
+      if (!spawnBox(scene, p, kind))
+        toast('Too many crates: clear some first.', { kind: 'warning' })
+    }
+    // The first crate would otherwise fall through walls the collider has not been built for yet.
+    if (boxCount() > 0) return spawn()
+    terrainBusy = true
+    sim
+      .readSolidMask()
+      .then(({ mask, cols, rows }) => updateTerrain(scene, mask, cols, rows))
+      .catch(() => {})
+      .finally(() => {
+        terrainBusy = false
+        spawn()
+      })
   })
   initPersistence(sim, scene)
 
@@ -206,8 +220,7 @@ async function main() {
       x1: number,
       y1: number,
       radius = 0,
-    ) =>
-      pendingPaints.push({ x0, y0, x1, y1, radius, shape: 'circle', simId: simIdOf(id) ?? 0 })
+    ) => pendingPaints.push({ x0, y0, x1, y1, radius, shape: 'circle', simId: simIdOf(id) ?? 0 })
   }
   if (import.meta.env.DEV) void import('./debug.ts').then((m) => m.setupDebug(scene))
   engine.runRenderLoop(() => {

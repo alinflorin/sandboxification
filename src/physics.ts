@@ -576,7 +576,7 @@ export function applyGridForces(sense: readonly BodySense[], dt: number): void {
     body.applyForce(new Vector3((wvx - v.x) * wind * m, (wvy - v.y) * wind * m, 0), pos)
 
     // Pressure gradient (blasts): force points down the gradient.
-    const K = 14 * m
+    const K = 60 * m
     body.applyForce(new Vector3(-s.gradX * K, s.gradY * K, 0), pos)
 
     // Heat: wood catches fire in flames and burns up; a hard enough blast breaks brittle things.

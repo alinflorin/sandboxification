@@ -273,7 +273,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   // Cells that came to rest lose their momentum.
   for (var i = 0u; i < 4u; i++) {
     // (Electric parts keep their charge state in the momentum bits.)
-    if (mom_of(q[i]) > 0u && (rnd(&s) & 3u) == 0u && (elems[ty(q[i]) * ES + 22u] & 2u) == 0u) { q[i] = with_mom(q[i], mom_of(q[i]) - 1u); }
+    if (mom_of(q[i]) > 0u && (rnd(&s) & 3u) == 0u && (elems[ty(q[i]) * ES + 22u] & 2u) == 0u && elems[ty(q[i]) * ES + 29u] == 0u) { q[i] = with_mom(q[i], mom_of(q[i]) - 1u); }
   }
 
   for (var i = 0u; i < 4u; i++) {
@@ -367,39 +367,59 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   // one cell per step. Sources count as permanently live; loads glow but never pass sparks on.
   var mom = mom_of(c);
   // Switch: a control wire that just sparked (charge 15 lasts exactly one step) flips the latch.
+  // A flipped cell carries a marker (top seed bit) for one step so the flip spreads through a
+  // whole block of switch cells, one cell per step, without bouncing back.
   let flipTo = elems[t * ES + 28u];
+  var flipped = false;
   if (flipTo > 0u) {
     for (var n = 0u; n < 4u; n++) {
       let nc = nb[n];
-      if ((elems[ty(nc) * ES + 22u] & 128u) != 0u && mom_of(nc) == 15u) { t = flipTo; break; }
+      let nt = ty(nc);
+      if ((elems[nt * ES + 22u] & 128u) != 0u && mom_of(nc) == 15u) { flipped = true; }
+      if (elems[nt * ES + 28u] > 0u && nt != t && (nc >> 31u) == 1u) { flipped = true; }
     }
+    if (flipped) { t = flipTo; }
   }
   // Lightning: air next to a bolt cell grows more bolt, mostly downwards, but only from a single
   // neighbour so the bolt stays a thin branching line instead of a blob.
   if (t == 0u) {
     var parents = 0u;
+    var near_all = 0u;
     var gp = 0.0;
     var gt = 0u;
     for (var n = 0u; n < 4u; n++) {
       let tn = ty(nb[n]);
       let g = elems[tn * ES + 29u];
       if (g > 0u) {
-        parents++;
-        gt = tn;
-        gp = f32(g) * select(select(0.07, 0.01, n == 1u), 1.0, n == 0u);
+        near_all++;
+        // Only a young cell (the momentum nibble counts its age) can extend the bolt.
+        if (mom_of(nb[n]) < 3u) {
+          parents++;
+          gt = tn;
+          gp = f32(g) * select(select(0.14, 0.01, n == 1u), 1.0, n == 0u);
+        }
       }
     }
     // Diagonal bolt cells count too, so only the tip of a line grows (no blobs).
-    var near = parents;
+    var near = near_all;
     for (var k = 0u; k < 4u; k++) {
       let dx = select(-1, 1, (k & 1u) != 0u);
       let dy = select(-1, 1, (k & 2u) != 0u);
       if (elems[ty(cell_at(x + dx, y + dy, W, H)) * ES + 29u] > 0u) { near++; }
     }
-    if (parents == 1u && near <= 2u && f32(rnd(&s) & 255u) < gp) { t = gt; }
+    // Lightning leaps: a young tip two cells up also extends the bolt (the gap fills next step).
+    if (parents == 0u && ty(nb[0]) == 0u) {
+      let far = cell_at(x, y - 2, W, H);
+      let gf = elems[ty(far) * ES + 29u];
+      if (gf > 0u && mom_of(far) < 3u && near_all == 0u && f32(rnd(&s) & 255u) < f32(gf) * 0.9) { t = ty(far); }
+    }
+    if (parents >= 1u && near <= 2u && f32(rnd(&s) & 255u) < gp) { t = gt; }
   }
   let eflags = elems[t * ES + 22u];
-  if ((eflags & 2u) != 0u) {
+  if (elems[t * ES + 29u] > 0u) {
+    // A bolt cell only ages; it never pulses (it is a permanent source for its neighbours).
+    mom = min(mom + 1u, 15u);
+  } else if ((eflags & 2u) != 0u) {
     var live = false;
     // A diode (flag bits 4-6) takes sparks only from the side opposite its direction, and hands
     // them only to the cell it points at.
@@ -429,7 +449,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       for (var n = 0u; n < 4u; n++) {
         let nc = nb[n];
         let nf = elems[ty(nc) * ES + 22u];
-        if ((nf & 2u) != 0u && (nf & 8u) == 0u && mom_of(nc) >= 14u && (rnd(&s) & 255u) < sp) {
+        let zapped = ((nf & 2u) != 0u && (nf & 8u) == 0u && mom_of(nc) >= 14u) || (nf & 4u) != 0u;
+        if (zapped && (rnd(&s) & 255u) < sp) {
           t = elems[t * ES + 25u];
           break;
         }
@@ -449,7 +470,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (hmin > 0u && T < hmin) { T = hmin; }
   if (hmax > 0u && T > hmax) { T = hmax; }
 
-  dst[i] = (c & 0xFF000000u) | (mom << 20u) | (T << 8u) | t;
+  var seedBits = c & 0xFF000000u;
+  if (flipTo > 0u) { seedBits = (seedBits & 0x7F000000u) | select(0u, 0x80000000u, flipped); }
+  dst[i] = seedBits | (mom << 20u) | (T << 8u) | t;
 }
 `
 

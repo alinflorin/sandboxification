@@ -82,4 +82,16 @@ describe('GPU tables', () => {
     expect(tbl[off('thermoswitch') + F.gateK]).toBe(360)
     expect(tbl[off('saltwater') + F.shockP]).toBeGreaterThan(0)
   })
+  it('encodes circuit logic: diodes, switches, control wires and lightning', () => {
+    const tbl = buildElementTable()
+    // Diode direction lives in flag bits 4-6 as direction + 1 (up, down, left, right).
+    expect((tbl[off('diode-up') + F.flags]! >> 4) & 7).toBe(1)
+    expect((tbl[off('diode-right') + F.flags]! >> 4) & 7).toBe(4)
+    expect(tbl[off('ctrlwire') + F.flags]! & 128).toBe(128)
+    // The two switch states point at each other.
+    expect(tbl[off('switch') + F.flipTo]).toBe(simIdOf('switch-on'))
+    expect(tbl[off('switch-on') + F.flipTo]).toBe(simIdOf('switch'))
+    expect(tbl[off('bolt') + F.grow]).toBeGreaterThan(0)
+    expect(tbl[off('bolt') + F.flags]! & 4).toBe(4)
+  })
 })

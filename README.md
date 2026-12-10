@@ -50,7 +50,8 @@ Major decisions are recorded in [CLAUDE.md](CLAUDE.md) (decisions log) and summa
 
 - **Air layer:** a pressure and wind field runs on the GPU next to the sand. Blasts send shock waves, fans blow, sealed hot gas pressurises, and brittle walls (glass, brick, ice) burst under overpressure. Shock-sensitive Nitrogel and Boomdust chain-detonate. Pressure raises the boiling point.
 - **Convection:** hot air rises and cold air sinks, so fire and lava make plumes that carry heat, smoke and light objects upward.
-- **Electricity:** Copper wire carries sparks one cell per step, then recovers, so pulses run one way. Batteries emit, Lamps glow, Filaments heat up (lights oil, boils water), Thermal switches conduct only when warm, and current through water splits it into Hydrogen.
+- **Electricity:** Copper wire carries sparks one cell per step, then recovers, so pulses run one way. Batteries emit, Lamps glow, Filaments heat up (lights oil, boils water), Thermal switches conduct only when warm, and current through water splits it into Hydrogen. Circuit logic: one-way **Diodes** (four directions), a latching **Switch** that a pulse from a **Signal wire** flips on and off, and **Lightning**: paint a dot high up and a branching bolt strikes down, sparking wires, igniting things and pushing air. Sparks hum, zap and crackle, lightning thunders and switches click.
+- **Sand bearing:** loose sand under a crate carries its weight up to a capacity, so wooden crates rest on piles and heavy iron sinks slowly.
 - **Gravity modes (G):** down, up, left, right, and radial inward/outward. Rigid bodies follow.
 - **Havok bodies:** crates, iron crates, bouncy balls, planks, ropes pinned to an anchor, motorised paddles and see-saws on hinges.
 - **Crates (Havok):** they float or sink by density (wooden Box floats in water, Iron box sinks), drag through liquids and sand, ride the wind, get thrown by blasts, displace loose matter, and collide with every wall you draw.
