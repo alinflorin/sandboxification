@@ -615,8 +615,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   // Bloom: light bleeding from nearby emitters (glow elements and anything very hot).
   var halo = vec3<f32>(0.0);
-  for (var dy = -4; dy <= 4; dy++) {
-    for (var dx = -4; dx <= 4; dx++) {
+  // Every other cell in each direction (25 taps instead of 81); weights are rescaled below.
+  for (var by = -2; by <= 2; by++) {
+    for (var bx = -2; bx <= 2; bx++) {
+      let dx = bx * 2;
+      let dy = by * 2;
       let nx = x + dx;
       let ny = y + dy;
       if (nx < 0 || ny < 0 || nx >= W || ny >= H) { continue; }
@@ -645,7 +648,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   // Emitters don't bloom onto themselves; other matter catches a little of the light.
   var catch_ = 1.0;
   if (t != 0u) { catch_ = select(0.35, 0.0, glow > 0.0 || T > 800.0 || charge > 0.0); }
-  rgb = rgb + halo * 0.1 * catch_;
+  rgb = rgb + halo * 0.32 * catch_;
 
   // Subtle vignette-free background gradient so empty space isn't flat.
   if (t == 0u) { rgb = rgb + vec3<f32>(0.0, 0.015, 0.03) * (1.0 - f32(y) / f32(H)); }
