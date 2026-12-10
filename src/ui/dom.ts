@@ -39,6 +39,7 @@ const ICONS: Record<string, string> = {
   square:
     '<rect x="5" y="5" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"/>',
   trash: '<path d="M6 7h12l-1 13H7zM9 4h6l1 2H8zM4 6h16v1.5H4z"/>',
+  chevron: '<path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2"/>',
   menu: '<path d="M4 6h16v2H4zM4 11h16v2H4zM4 16h16v2H4z"/>',
   search:
     '<circle cx="10.5" cy="10.5" r="5.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="m15 15 5 5" stroke="currentColor" stroke-width="2" fill="none"/>',

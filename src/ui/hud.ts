@@ -81,6 +81,25 @@ export function createHud({ onMenu }: HudHandlers): { fps(value: number): void }
   const tabs = h('div', { class: 'dock-tabs', role: 'tablist' })
   const chips = h('div', { class: 'dock-chips', role: 'listbox', 'aria-label': 'Elements' })
   const dock = h('div', { class: 'hud-panel hud-dock' }, tabs, chips)
+  // The element list can be folded away so it never hides the world (Tab key too).
+  const foldBtn = btn(
+    'Hide / show elements (Tab)',
+    icon('chevron'),
+    () => toggleDock(),
+    'dock-fold',
+  )
+  function toggleDock(force?: boolean) {
+    const collapsed = force ?? !dock.classList.contains('collapsed')
+    dock.classList.toggle('collapsed', collapsed)
+    chips.hidden = collapsed
+  }
+  window.addEventListener('keydown', (e) => {
+    const el = e.target as HTMLElement
+    if (e.key !== 'Tab' || el.closest('input, textarea, dialog')) return
+    if (game.get().screen !== 'playing') return
+    e.preventDefault()
+    toggleDock()
+  })
 
   const fpsEl = h('div', { class: 'hud-stats', hidden: true })
   const root = h('div', { id: 'hud', hidden: true }, tools, topRight, dock, fpsEl)
@@ -89,6 +108,7 @@ export function createHud({ onMenu }: HudHandlers): { fps(value: number): void }
   function renderTabs() {
     const s = game.get()
     tabs.replaceChildren(
+      foldBtn,
       ...CATEGORIES.map((c) =>
         h(
           'button',
@@ -97,7 +117,10 @@ export function createHud({ onMenu }: HudHandlers): { fps(value: number): void }
             role: 'tab',
             type: 'button',
             'aria-selected': String(c.id === s.category),
-            onclick: () => game.set({ category: c.id }),
+            onclick: () => {
+              game.set({ category: c.id })
+              toggleDock(false)
+            },
           },
           c.name,
         ),

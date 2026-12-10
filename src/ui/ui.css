@@ -604,3 +604,22 @@ kbd {
   flex-wrap: wrap;
   margin-top: 16px;
 }
+
+/* Collapsible dock */
+.dock-fold {
+  min-width: 30px;
+  height: 28px;
+}
+.dock-fold svg {
+  transition: rotate 200ms;
+}
+.hud-dock.collapsed .dock-fold svg {
+  rotate: 180deg;
+}
+.hud-dock.collapsed .dock-tabs {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.dock-chips[hidden] {
+  display: none;
+}
