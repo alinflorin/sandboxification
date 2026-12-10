@@ -69,8 +69,8 @@ describe('GPU tables', () => {
     expect(t[off('stone') + F.windK]!).toBe(0)
   })
 
-  it('keeps every element id inside the 64 slots the stats pass counts', () => {
-    expect(SIM_ELEMENTS.length).toBeLessThan(64)
+  it('keeps every element id inside the 128 slots the stats pass counts', () => {
+    expect(SIM_ELEMENTS.length).toBeLessThan(128)
   })
 
   it('encodes electric parts', () => {

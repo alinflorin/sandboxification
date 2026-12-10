@@ -90,7 +90,7 @@ export interface BodySense {
 
 /** Cheap world statistics for the sound engine. */
 export interface WorldStats {
-  /** Cells per sim element id (index = sim id, capped at 64). */
+  /** Cells per sim element id (index = sim id, capped at 128). */
   counts: Uint32Array
   peakPressure: number
   peakWind: number
@@ -134,7 +134,7 @@ export class Simulation {
   private readonly statsBuf: StorageBuffer
   private statsBusy = false
   private statsOut: WorldStats = {
-    counts: new Uint32Array(64),
+    counts: new Uint32Array(128),
     peakPressure: 0,
     peakWind: 0,
     live: 0,
@@ -173,7 +173,7 @@ export class Simulation {
     this.airSrc = new StorageBuffer(engine, airBytes * 2)
     this.bodiesBuf = new StorageBuffer(engine, MAX_BODIES * 32)
     this.senseBuf = new StorageBuffer(engine, MAX_BODIES * SENSE_STRIDE * 4)
-    this.statsBuf = new StorageBuffer(engine, 72 * 4)
+    this.statsBuf = new StorageBuffer(engine, 136 * 4)
     const counter = new StorageBuffer(engine, 16)
     counter.update(new Uint32Array(4))
 
@@ -384,6 +384,9 @@ export class Simulation {
     return this.all().every((c) => c.isReady())
   }
 
+  /** Dev profiling: set a flag from the console to drop a pass and compare fps. */
+  skip = { air: false, move: false, react: false, render: false }
+
   private dispatchGrid(cs: ComputeShader): void {
     cs.dispatch(Math.ceil(this.width / 8), Math.ceil(this.height / 8))
   }
@@ -431,14 +434,18 @@ export class Simulation {
     const ax = Math.ceil(this.width / 4 / 8)
     const ay = Math.ceil(this.height / 4 / 8)
     for (let i = 0; i < input.steps; i++) {
-      this.airPrep[this.cur]!.dispatch(ax, ay)
-      this.airStep[this.cur]!.dispatch(ax, ay)
-      this.move[this.cur]!.dispatch(mx, my)
-      this.react[this.cur]!.dispatch(Math.ceil(this.width / 8), Math.ceil(this.height / 8))
+      const sk = this.skip
+      if (!sk.air) {
+        this.airPrep[this.cur]!.dispatch(ax, ay)
+        this.airStep[this.cur]!.dispatch(ax, ay)
+      }
+      if (!sk.move) this.move[this.cur]!.dispatch(mx, my)
+      if (!sk.react)
+        this.react[this.cur]!.dispatch(Math.ceil(this.width / 8), Math.ceil(this.height / 8))
       this.tick.dispatch(1)
       this.cur = 1 - this.cur
     }
-    this.dispatchGrid(this.render[this.cur]!)
+    if (!this.skip.render) this.dispatchGrid(this.render[this.cur]!)
     if (this.bodyCount > 0) this.sampleBodies()
     if (input.frame % 6 === 0) this.sampleStats()
   }
@@ -503,18 +510,18 @@ export class Simulation {
   private sampleStats(): void {
     if (this.statsBusy) return
     this.statsBusy = true
-    this.statsBuf.update(new Uint32Array(72))
+    this.statsBuf.update(new Uint32Array(136))
     this.stats[this.cur]!.dispatch(Math.ceil(this.width / 8), Math.ceil(this.height / 8))
     this.statsBuf
-      .read(0, 72 * 4)
+      .read(0, 136 * 4)
       .then((raw) => {
         const u = new Uint32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength))
         const f = new Float32Array(u.buffer)
         this.statsOut = {
-          counts: u.slice(0, 64),
-          peakPressure: f[64]!,
-          peakWind: f[65]!,
-          live: u[66]!,
+          counts: u.slice(0, 128),
+          peakPressure: f[128]!,
+          peakWind: f[129]!,
+          live: u[130]!,
         }
       })
       .catch(() => {})

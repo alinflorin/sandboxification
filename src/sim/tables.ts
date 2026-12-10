@@ -154,7 +154,7 @@ export function buildElementTable(): Uint32Array {
 }
 
 export interface Rule {
-  /** A cell of this element... */
+  /** A cell of this element ('*' = any)... */
   a: string
   /** ...that has a random neighbour of this element... */
   b: string
@@ -183,7 +183,14 @@ export function buildRules(): Rule[] {
     rules.push({ a: 'ember', b: w, to: 'ash', p: 0.3 })
   }
   // Flammables catch fire next to flames, embers and lava (on top of ordinary heat conduction).
-  const fuel: Record<string, number> = { oil: 0.4, wood: 0.05, moss: 0.07, gel: 0.04 }
+  const fuel: Record<string, number> = {
+    oil: 0.4,
+    wood: 0.05,
+    moss: 0.07,
+    gel: 0.04,
+    fuse: 0.5,
+    coal: 0.03,
+  }
   const igniter: Record<string, number> = { fire: 1, ember: 0.5, lava: 0.6 }
   for (const [f, pf] of Object.entries(fuel)) {
     for (const [i, pi] of Object.entries(igniter)) {
@@ -205,6 +212,19 @@ export function buildRules(): Rule[] {
       rules.push({ a: x, b: i, to: 'blast', p: pi })
     }
   }
+  // Thermite lights from flame, lava, sparks, and from burning thermite next to it (a burn front).
+  for (const [i, pi] of Object.entries({ fire: 0.6, ember: 0.5, lava: 1, spark: 1, slag: 1 })) {
+    rules.push({ a: 'thermite', b: i, to: 'slag', p: pi })
+  }
+  // Clay slumps to mud in water, cement sets to concrete, steel rusts in brine, CO2 smothers fire.
+  rules.push({ a: 'clay', b: 'water', to: 'mud', p: 0.08 })
+  rules.push({ a: 'water', b: 'clay', to: 'air', p: 0.04 })
+  rules.push({ a: 'cement', b: 'water', to: 'concrete', p: 0.03 })
+  rules.push({ a: 'water', b: 'cement', to: 'air', p: 0.03 })
+  rules.push({ a: 'steel', b: 'saltwater', to: 'rust', p: 0.01 })
+  rules.push({ a: 'steel', b: 'water', to: 'rust', p: 0.004 })
+  rules.push({ a: 'fire', b: 'co2', to: 'smoke', p: 0.5 })
+  rules.push({ a: 'ember', b: 'co2', to: 'ash', p: 0.3 })
   // Hydrogen burns the moment it meets a flame, a spark or hot lava.
   for (const [i, pi] of Object.entries({ fire: 0.9, ember: 0.6, lava: 0.9, spark: 1, blast: 1 })) {
     rules.push({ a: 'hydrogen', b: i, to: 'fire', p: pi })
@@ -216,16 +236,14 @@ export function buildRules(): Rule[] {
   // Lumen lights up when it meets aether and burns the vapour off.
   rules.push({ a: 'aether', b: 'lumen', to: 'air', p: 0.05 })
   // Void erases anything that touches it.
-  for (const e of SIM_ELEMENTS) {
-    if (e.id !== 'void') rules.push({ a: e.id, b: 'void', to: 'air', p: 1 })
-  }
+  rules.push({ a: '*', b: 'void', to: 'air', p: 1 })
   return rules
 }
 
 export function buildRuleTable(rules: Rule[] = buildRules()): Uint32Array {
   const t = new Uint32Array(Math.max(1, rules.length) * 4)
   rules.forEach((r, i) => {
-    t[i * 4] = resolve(r.a)
+    t[i * 4] = r.a === '*' ? 255 : resolve(r.a)
     t[i * 4 + 1] = resolve(r.b)
     t[i * 4 + 2] = resolve(r.to)
     t[i * 4 + 3] = Math.round(Math.min(1, r.p) * 255)

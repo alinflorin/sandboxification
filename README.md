@@ -19,7 +19,7 @@ A modern browser-based falling-sand / powder sandbox, in the spirit of [Sandboxe
 
 ## Status
 
-Early but playable: a WebGPU compute-shader falling-sand world (sand, water, lava, fire, acid, ice and 20+ more elements) where **temperature matters**: things melt, boil, freeze, ignite and glow. Pick an element from the dock, paint with the mouse, and drop Havok crates from the Rigid tab.
+Early but playable: a WebGPU compute-shader falling-sand world (sand, water, lava, fire, acid, ice and 70 more elements, from thermite and neon to concrete and quicksilver) where **temperature matters**: things melt, boil, freeze, ignite and glow. Pick an element from the dock, paint with the mouse, and drop Havok crates from the Rigid tab.
 
 ## Getting started
 
@@ -57,3 +57,7 @@ Major decisions are recorded in [CLAUDE.md](CLAUDE.md) (decisions log) and summa
 - **Crates (Havok):** they float or sink by density (wooden Box floats in water, Iron box sinks), drag through liquids and sand, ride the wind, get thrown by blasts, displace loose matter, and collide with every wall you draw.
 - **Saves:** Ctrl+S / F9, or the Saves dialog (slots in IndexedDB, plus `.sbx` file export and import).
 - **Sound:** all synthesised in the browser (no audio files); toggle in Settings or with M.
+
+### Performance notes
+
+The simulation skips idle air: `react` and `move` return early where a cell or block is identical idle air, which is most of the world. In dev, `window.sim.skip = { air, move, react, render }` switches single passes off to see what each costs.

@@ -122,6 +122,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let ia = y0 * W + x0;
   var idx = array<u32, 4>(ia, ia + 1u, ia + W, ia + W + 1u);
   var q = array<u32, 4>(cells[idx[0]], cells[idx[1]], cells[idx[2]], cells[idx[3]]);
+  // Fast path: four idle air cells at one temperature have nothing to swap.
+  let k0 = q[0] & 0x00FFFFFFu;
+  if (k0 == (q[1] & 0x00FFFFFFu) && k0 == (q[2] & 0x00FFFFFFu) && k0 == (q[3] & 0x00FFFFFFu) && (k0 & 0x00F000FFu) == 0u) { return; }
   var s = hash(gid.x * 1973u + gid.y * 9277u + step * 26699u + 1u);
 
   // 0. Rigid bodies: cells under a body are locked. Loose matter caught inside is shoved out into
@@ -322,6 +325,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   var nb = array<u32, 4>(cell_at(x, y - 1, W, H), cell_at(x, y + 1, W, H), cell_at(x - 1, y, W, H), cell_at(x + 1, y, W, H));
 
+  // Fast path: idle air among identical idle air changes nothing (no heat flow, no reaction),
+  // except that a bolt two cells up may leap into it. Most of a world is like this.
+  if (t == 0u && mom_of(c) == 0u) {
+    let key = c & 0x00FFFFFFu;
+    let same = ((nb[0] & 0x00FFFFFFu) == key) && ((nb[1] & 0x00FFFFFFu) == key) &&
+      ((nb[2] & 0x00FFFFFFu) == key) && ((nb[3] & 0x00FFFFFFu) == key);
+    if (same && ty(cell_at(x, y - 2, W, H)) == 0u) { dst[i] = c; return; }
+  }
+
   // Heat diffusion with symmetric weights (conserves energy), stochastic rounding.
   let kc = conduct_of(t);
   var dT = 0.0;
@@ -356,7 +368,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let nt = ty(nb[rnd(&s) & 3u]);
   let rc = params[3];
   for (var r = 0u; r < rc; r++) {
-    if (rules[r * 4u] == t && rules[r * 4u + 1u] == nt && (rnd(&s) & 255u) < rules[r * 4u + 3u]) {
+    if ((rules[r * 4u] == t || rules[r * 4u] == 255u) && rules[r * 4u + 1u] == nt && (rnd(&s) & 255u) < rules[r * 4u + 3u]) {
       t = rules[r * 4u + 2u];
       break;
     }
@@ -402,10 +414,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     // Diagonal bolt cells count too, so only the tip of a line grows (no blobs).
     var near = near_all;
-    for (var k = 0u; k < 4u; k++) {
-      let dx = select(-1, 1, (k & 1u) != 0u);
-      let dy = select(-1, 1, (k & 2u) != 0u);
-      if (elems[ty(cell_at(x + dx, y + dy, W, H)) * ES + 29u] > 0u) { near++; }
+    if (parents > 0u) {
+      for (var k = 0u; k < 4u; k++) {
+        let dx = select(-1, 1, (k & 1u) != 0u);
+        let dy = select(-1, 1, (k & 2u) != 0u);
+        if (elems[ty(cell_at(x + dx, y + dy, W, H)) * ES + 29u] > 0u) { near++; }
+      }
     }
     // Lightning leaps: a young tip two cells up also extends the bolt (the gap fills next step).
     if (parents == 0u && ty(nb[0]) == 0u) {
@@ -715,6 +729,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var dx = 0u; dx < 4u; dx++) {
       let c = cells[(gid.y * 4u + dy) * W + gid.x * 4u + dx];
       let t = ty(c);
+      if (t == 0u) { continue; }
       let k = elems[t * ES];
       if (k == 4u && (elems[t * ES + 22u] & 1u) == 0u) { solid += 1u; }
       sp += (f32(elems[t * ES + 17u]) - 128.0) / 127.0;
@@ -915,7 +930,7 @@ ${COMMON}
 @group(0) @binding(3) var<storage, read_write> stats : array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read> elems : array<u32>;
 
-var<workgroup> hist : array<atomic<u32>, 64>;
+var<workgroup> hist : array<atomic<u32>, 128>;
 
 @compute @workgroup_size(8, 8, 1)
 fn main(
@@ -924,26 +939,27 @@ fn main(
 ) {
   let W = params[0];
   let H = params[1];
-  if (li < 64u) { atomicStore(&hist[li], 0u); }
+  atomicStore(&hist[li], 0u);
+  atomicStore(&hist[li + 64u], 0u);
   workgroupBarrier();
   if (gid.x < W && gid.y < H) {
     let cell = cells[gid.y * W + gid.x];
     let t = ty(cell);
-    if (t < 64u) { atomicAdd(&hist[t], 1u); }
+    if (t < 128u) { atomicAdd(&hist[t], 1u); }
     // Live (sparking) wires and bolts, for the crackle of the sound engine.
     let ef = elems[t * ES + 22u];
-    if ((ef & 2u) != 0u && (ef & 8u) == 0u && mom_of(cell) >= 14u) { atomicAdd(&stats[66], 1u); }
+    if ((ef & 2u) != 0u && (ef & 8u) == 0u && mom_of(cell) >= 14u) { atomicAdd(&stats[130], 1u); }
   }
   let AW = W / 4u;
   if (gid.x < AW && gid.y < H / 4u) {
     let a = air[gid.y * AW + gid.x];
-    atomicMax(&stats[64], bitcast<u32>(abs(a.z)));
-    atomicMax(&stats[65], bitcast<u32>(length(a.xy)));
+    atomicMax(&stats[128], bitcast<u32>(abs(a.z)));
+    atomicMax(&stats[129], bitcast<u32>(length(a.xy)));
   }
   workgroupBarrier();
-  if (li < 64u) {
-    let n = atomicLoad(&hist[li]);
-    if (n > 0u) { atomicAdd(&stats[li], n); }
+  for (var h = 0u; h < 2u; h++) {
+    let n = atomicLoad(&hist[li + h * 64u]);
+    if (n > 0u) { atomicAdd(&stats[li + h * 64u], n); }
   }
 }
 `
