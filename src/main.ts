@@ -36,6 +36,7 @@ async function main() {
   })
   toast('Click or tap to drop a box.', { duration: 5000 })
 
+  if (import.meta.env.DEV) void import('./debug.ts').then((m) => m.setupDebug(scene))
   engine.runRenderLoop(() => scene.render())
   window.addEventListener('resize', () => engine.resize())
 }

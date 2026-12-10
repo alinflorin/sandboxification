@@ -30,6 +30,8 @@ pnpm install
 pnpm dev
 ```
 
+In dev mode, press **F2** to toggle the Babylon Inspector (scene tree, physics, GPU info). It is not included in production builds.
+
 Formatting is handled by Oxfmt (Prettier-compatible) per `.oxfmtrc.json` and `.editorconfig`; linting config is in `.oxlintrc.json`. Tests are colocated as `*.test.ts`.
 
 The game is a PWA with full offline support: after the first visit it works without a network and can be installed. The service worker only runs in production builds, so test it with `pnpm build && pnpm preview`. The build verifies that every shipped file, including the Havok WASM, is precached. Update, offline and install notices appear as toasts and dialogs.

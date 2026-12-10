@@ -59,6 +59,7 @@ Record major decisions here (newest last), with date and rationale.
 - 2026-12-10: **Precache guarantee.** `pnpm build` runs `scripts/check-precache.mjs` after Vite and fails if any file in `dist/` is missing from the service worker precache, or if no `.wasm` is precached. Everything is fetched at service-worker install, nothing is lazily cached at runtime, so the game is fully offline after first load. Havok is now in use (`src/physics.ts`: `HavokPhysics({ locateFile })` with the WASM imported via `?url` so Vite emits it as a hashed asset). Demo: a ground plane and click-to-drop boxes.
 - 2026-12-10: **PWA UX** is custom, dependency-free DOM UI in `src/ui/` (`toast.ts`, `dialog.ts`, `ui.css`; native `<dialog>`, `aria-live` toasts, reduced-motion respected). `src/pwa.ts` owns service-worker registration: update dialog (Later/Reload), "ready offline" toast, online/offline toasts, install-prompt toast with an Install action. Babylon gotcha: `Scene.enablePhysics`/`getPhysicsEngine` are only defined by the side-effect import `@babylonjs/core/Physics/joinedPhysicsEngineComponent`; without it, `PhysicsAggregate` throws "No Physics Engine available". `enablePhysics()` in `src/physics.ts` now imports it and throws if enabling fails. Use these helpers for any future in-game notifications instead of `alert`/`confirm`.
 - 2026-12-10: Icon is a pixel-art sandbox (box with sand), source `public/icon.svg`. Oxlint rules `no-new` and `import/no-unassigned-import` are off: Babylon constructors attach to the scene and CSS/side-effect imports are intentional.
+- 2026-12-10: **Debug tooling:** Babylon Inspector (`@babylonjs/inspector`, devDependency), toggled with **F2**, loaded via dynamic import from `src/debug.ts` only when `import.meta.env.DEV`. It is excluded from production builds so the precache stays small.
 
 ## Commands
 
@@ -73,6 +74,7 @@ Record major decisions here (newest last), with date and rationale.
 - `vite.config.ts`: Vite + PWA/Workbox config and web manifest.
 - `pwa-assets.config.ts`, `public/icon.svg`: PWA icon source and generator config.
 - `src/physics.ts`: Havok setup, ground, box spawning (demo).
+- `src/debug.ts`: dev-only Babylon Inspector (F2).
 - `src/pwa.ts`: service worker registration and PWA UX.
 - `src/ui/`: toast and dialog helpers + styles.
 - `scripts/check-precache.mjs`: build-time precache check.
