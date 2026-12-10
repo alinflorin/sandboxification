@@ -74,3 +74,5 @@ Reactions can depend on temperature and air pressure and can trade heat (salt me
 - **Newtonian gravity** (G key, last mode): matter attracts matter; black holes, white holes and gravity wells are heavy elements.
 
 **Render polish.** Bloom is gathered only for tiles that contain emitters (checked in workgroup memory), matter gets surface lighting and liquid glints, and output goes through a soft-shoulder tonemap with dithering.
+
+**Look and feel.** Matter is lit from the upper left with bevels, ambient occlusion and rim light; liquids get depth shading and caustics; the backdrop is a starry night gradient with a vignette. The UI is a single glass-panel style with gradient accents and subtle motion.

@@ -855,6 +855,16 @@ fn is_emitter(nc: u32) -> bool {
   return false;
 }
 
+// Occupancy of a neighbour for lighting (the world edge counts as filled).
+fn occ(x: i32, y: i32, W: i32, H: i32) -> f32 {
+  if (x < 0 || y < 0 || x >= W || y >= H) { return 1.0; }
+  return select(0.0, 1.0, ty(cells[u32(y * W + x)]) != 0u);
+}
+
+fn hash21(p: vec2<f32>) -> f32 {
+  return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+}
+
 var<workgroup> tileEmit : atomic<u32>;
 
 @compute @workgroup_size(8, 8, 1)
@@ -963,26 +973,57 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation
   if (t != 0u) { catch_ = select(0.35, 0.0, glow > 0.0 || T > 800.0 || charge > 0.0); }
   rgb = rgb + halo * 0.32 * catch_;
 
-  // Surface lighting: matter exposed to open air above catches light, undersides and
-  // buried cells fall into shade, which gives piles and liquids a soft 2.5D relief.
+  // Lighting: a soft light from the upper left. Occupancy of the 8 neighbours gives a
+  // pseudo-normal (bevelled edges on piles and solids), ambient occlusion in crevices and a
+  // rim of light on every free surface. Liquids darken with depth and show drifting caustics.
   if (t != 0u && glow == 0.0 && kind != 3u) {
-    let up = select(0u, ty(cells[u32((y - 1) * W + x)]), y > 0);
-    let dn = select(0u, ty(cells[u32((y + 1) * W + x)]), y < H - 1);
-    let lf = select(0u, ty(cells[u32(y * W + x - 1)]), x > 0);
-    var shade = 1.0;
-    if (up == 0u) { shade += 0.16; }
-    if (dn == 0u && up != 0u) { shade -= 0.1; }
-    if (lf == 0u) { shade += 0.05; }
-    if (up != 0u && dn != 0u) { shade -= 0.05; }
+    let oU = occ(x, y - 1, W, H);
+    let oD = occ(x, y + 1, W, H);
+    let oL = occ(x - 1, y, W, H);
+    let oR = occ(x + 1, y, W, H);
+    let oUL = occ(x - 1, y - 1, W, H);
+    let oUR = occ(x + 1, y - 1, W, H);
+    let oDL = occ(x - 1, y + 1, W, H);
+    let oDR = occ(x + 1, y + 1, W, H);
+    let around = (oU + oD + oL + oR) * 0.15 + (oUL + oUR + oDL + oDR) * 0.1;
+    let nrm = vec2<f32>((oR + oUR * 0.5 + oDR * 0.5) - (oL + oUL * 0.5 + oDL * 0.5),
+                        (oD + oDL * 0.5 + oDR * 0.5) - (oU + oUL * 0.5 + oUR * 0.5));
+    let facing = dot(nrm, vec2<f32>(0.6, 0.8)) * 0.5;
+    var shade = 0.84 + around * 0.28 + facing * 0.2;
+    // Rim light on exposed top and left edges.
+    shade += (1.0 - oU) * 0.14 + (1.0 - oL) * 0.05;
     rgb = rgb * shade;
-    // Liquids get a moving specular glint along their free surface.
-    if (kind == 2u && up == 0u) {
-      rgb = rgb + vec3<f32>(0.18, 0.2, 0.22) * pow(0.5 + 0.5 * sin(f32(x) * 0.35 + time * 2.5), 6.0);
+    rgb = rgb + vec3<f32>(1.0, 0.95, 0.85) * (1.0 - oU) * 0.04 * select(1.0, 0.0, kind == 4u);
+    if (kind == 2u) {
+      // Depth: count liquid/matter cells straight above (up to 10).
+      var depth = 0.0;
+      for (var k = 1; k <= 10; k++) {
+        if (occ(x, y - k, W, H) == 0.0) { break; }
+        depth += 1.0;
+      }
+      let dk = clamp(depth / 10.0, 0.0, 1.0);
+      rgb = rgb * (1.0 - dk * 0.38) + vec3<f32>(0.0, 0.02, 0.05) * dk;
+      // Caustics shimmering in the shallows.
+      let cx = f32(x) * 0.22;
+      let cy = f32(y) * 0.22;
+      let caus = pow(abs(sin(cx + sin(cy * 1.3 + time * 0.9) * 1.7 + time * 0.6) * sin(cy * 1.1 - cx * 0.4 + time * 0.7)), 5.0);
+      rgb = rgb + vec3<f32>(0.12, 0.2, 0.28) * caus * (1.0 - dk) * 0.8;
+      if (oU == 0.0) {
+        rgb = rgb + vec3<f32>(0.2, 0.24, 0.28) * pow(0.5 + 0.5 * sin(f32(x) * 0.35 + time * 2.5), 6.0);
+        rgb = rgb + vec3<f32>(0.1, 0.12, 0.14);
+      }
     }
   }
 
-  // Subtle vignette-free background gradient so empty space isn't flat.
-  if (t == 0u) { rgb = rgb + vec3<f32>(0.0, 0.015, 0.03) * (1.0 - f32(y) / f32(H)); }
+  // Background: deep night gradient, slow dust glints and a handful of twinkling stars.
+  if (t == 0u) {
+    let v = f32(y) / f32(H);
+    rgb = rgb + mix(vec3<f32>(0.012, 0.016, 0.045), vec3<f32>(0.05, 0.035, 0.075), pow(v, 1.6));
+    let hs = hash21(vec2<f32>(f32(x), f32(y)));
+    if (hs > 0.9975) {
+      rgb = rgb + vec3<f32>(0.5, 0.55, 0.7) * (0.35 + 0.65 * sin(time * 2.0 + hs * 900.0) * sin(time * 2.0 + hs * 900.0)) * (1.0 - v * 0.7);
+    }
+  }
 
   // Air: shock waves flash white; overlays (pressure / wind / heat map) are toggled with V.
   let av = air_at(f32(x) + 0.5, f32(y) + 0.5, W, H);
@@ -1026,6 +1067,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation
   let ex = min(x, W - 1 - x);
   let ey = min(y, H - 1 - y);
   if (min(ex, ey) < 2) { rgb = rgb + vec3<f32>(0.10, 0.09, 0.16); }
+
+  // Grade: gentle saturation lift and a vignette that pulls the eye to the middle.
+  let lum = dot(rgb, vec3<f32>(0.299, 0.587, 0.114));
+  rgb = mix(vec3<f32>(lum), rgb, 1.1);
+  let vq = (vec2<f32>(f32(x) / f32(W), f32(y) / f32(H)) - vec2<f32>(0.5)) * vec2<f32>(1.15, 1.0);
+  rgb = rgb * (1.0 - 0.34 * smoothstep(0.35, 0.85, length(vq)));
 
   // Soft shoulder tonemap (keeps hot highlights from clipping flat) plus a little dither.
   let over = max(rgb - vec3<f32>(0.8), vec3<f32>(0.0));

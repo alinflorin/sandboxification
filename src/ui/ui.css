@@ -1,8 +1,10 @@
 :root {
-  --ui-bg: #181826;
-  --ui-fg: #ececf4;
-  --ui-border: #34344d;
-  --ui-accent: #f2c14e;
+  --ui-bg: #14141f;
+  --ui-fg: #f0f0fa;
+  --ui-border: rgb(255 255 255 / 11%);
+  --ui-accent: #ffb547;
+  --ui-accent-2: #ff6b8a;
+  --ui-glass: linear-gradient(180deg, rgb(34 34 54 / 82%), rgb(18 18 30 / 86%));
   --ui-success: #5bd18b;
   --ui-warning: #f08a4b;
 }
@@ -29,8 +31,9 @@
   padding: 10px 14px;
   border: 1px solid var(--ui-border);
   border-left: 4px solid var(--ui-accent);
-  border-radius: 8px;
-  background: var(--ui-bg);
+  border-radius: 14px;
+  background: var(--ui-glass);
+  backdrop-filter: blur(14px);
   color: var(--ui-fg);
   font:
     14px/1.4 system-ui,
@@ -86,15 +89,23 @@
   max-width: min(92vw, 420px);
   padding: 20px 22px;
   border: 1px solid var(--ui-border);
-  border-radius: 12px;
-  background: var(--ui-bg);
+  border-radius: 20px;
+  background: var(--ui-glass);
+  backdrop-filter: blur(18px);
+  box-shadow:
+    0 24px 70px rgb(0 0 0 / 60%),
+    inset 0 1px 0 rgb(255 255 255 / 9%);
   color: var(--ui-fg);
   font:
     14px/1.5 system-ui,
     sans-serif;
 }
+.app-dialog[open] {
+  animation: toast-in 200ms ease-out;
+}
 .app-dialog::backdrop {
-  background: rgb(0 0 0 / 60%);
+  background: rgb(4 4 10 / 62%);
+  backdrop-filter: blur(4px);
 }
 .app-dialog h2 {
   margin: 0 0 8px;
@@ -118,10 +129,10 @@
   cursor: pointer;
 }
 .app-dialog button.primary {
-  background: var(--ui-accent);
-  border-color: var(--ui-accent);
-  color: #1a1a1a;
-  font-weight: 600;
+  background: linear-gradient(135deg, var(--ui-accent), var(--ui-accent-2));
+  border-color: transparent;
+  color: #1b1220;
+  font-weight: 700;
 }
 
 /* ---------- Game shell ---------- */
@@ -154,11 +165,33 @@
   align-items: center;
   gap: 4px;
   padding: 6px;
-  background: color-mix(in srgb, var(--ui-bg) 88%, transparent);
+  background: var(--ui-glass);
   border: 1px solid var(--ui-border);
-  border-radius: 14px;
-  backdrop-filter: blur(10px);
-  box-shadow: 0 8px 28px rgb(0 0 0 / 45%);
+  border-radius: 18px;
+  backdrop-filter: blur(18px) saturate(1.4);
+  box-shadow:
+    0 12px 40px rgb(0 0 0 / 50%),
+    inset 0 1px 0 rgb(255 255 255 / 9%);
+  animation: panel-in 380ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.hud-corner {
+  animation-delay: 60ms;
+}
+.hud-dock {
+  animation-name: dock-in;
+  animation-delay: 120ms;
+}
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    translate: 0 -14px;
+  }
+}
+@keyframes dock-in {
+  from {
+    opacity: 0;
+    translate: 0 18px;
+  }
 }
 .hud-tools {
   top: 12px;
@@ -173,19 +206,27 @@
 .hud-btn {
   display: grid;
   place-items: center;
-  min-width: 36px;
-  height: 36px;
-  padding: 0 6px;
+  min-width: 38px;
+  height: 38px;
+  padding: 0 7px;
   font: inherit;
   font-weight: 600;
   color: var(--ui-fg);
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 9px;
+  border-radius: 12px;
   cursor: pointer;
+  transition:
+    background 120ms,
+    transform 120ms,
+    box-shadow 120ms;
 }
 .hud-btn:hover {
-  background: rgb(255 255 255 / 8%);
+  background: rgb(255 255 255 / 11%);
+  transform: translateY(-1px);
+}
+.hud-btn:active {
+  transform: scale(0.94);
 }
 .hud-btn:focus-visible,
 .dock-tab:focus-visible,
@@ -195,8 +236,9 @@
   outline-offset: 1px;
 }
 .hud-btn.active {
-  color: #1a1a24;
-  background: var(--ui-accent);
+  color: #1b1220;
+  background: linear-gradient(135deg, var(--ui-accent), var(--ui-accent-2));
+  box-shadow: 0 0 18px rgb(255 140 90 / 45%);
 }
 .hud-value {
   min-width: 2ch;
@@ -208,7 +250,7 @@
   width: 1px;
   height: 22px;
   margin: 0 4px;
-  background: var(--ui-border);
+  background: linear-gradient(transparent, rgb(255 255 255 / 18%), transparent);
 }
 /* No visible scroll bars anywhere: lists still scroll with wheel and touch. */
 * {
@@ -225,7 +267,8 @@
   flex-direction: column;
   align-items: stretch;
   gap: 6px;
-  width: min(820px, calc(100% - 24px));
+  width: min(980px, calc(100% - 24px));
+  padding: 6px 10px 8px;
 }
 .dock-tabs,
 .dock-chips {
@@ -245,19 +288,25 @@
   flex: none;
   padding: 5px 12px;
   font: inherit;
-  color: #a9a9c2;
+  color: #9d9dbb;
+  font-size: 13px;
+  font-weight: 600;
   background: transparent;
   border: 0;
   border-radius: 999px;
   cursor: pointer;
+  transition:
+    color 120ms,
+    background 120ms;
 }
 .dock-tab:hover {
   color: var(--ui-fg);
+  background: rgb(255 255 255 / 6%);
 }
 .dock-tab[aria-selected='true'] {
-  color: var(--ui-fg);
-  background: rgb(255 255 255 / 10%);
-  box-shadow: inset 0 -2px 0 var(--ui-accent);
+  color: #1b1220;
+  background: linear-gradient(135deg, var(--ui-accent), var(--ui-accent-2));
+  box-shadow: 0 2px 14px rgb(255 140 90 / 35%);
 }
 .chip,
 .search-list li {
@@ -268,30 +317,52 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 6px 9px;
+  padding: 4px 9px 4px 5px;
+  gap: 6px;
   font: inherit;
-  font-size: 13px;
+  font-size: 12px;
   color: var(--ui-fg);
-  background: rgb(255 255 255 / 5%);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--swatch) 14%, transparent),
+    rgb(255 255 255 / 4%) 60%
+  );
   border: 1px solid var(--ui-border);
-  border-radius: 10px;
+  border-radius: 12px;
   cursor: pointer;
+  transition:
+    transform 120ms,
+    box-shadow 120ms,
+    border-color 120ms;
 }
 .chip:hover {
-  background: rgb(255 255 255 / 10%);
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--swatch) 70%, white 10%);
+  box-shadow: 0 6px 16px rgb(0 0 0 / 40%);
+}
+.chip:active {
+  transform: scale(0.96);
 }
 .chip[aria-selected='true'] {
   border-color: var(--swatch);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--swatch) 38%, transparent),
+    rgb(255 255 255 / 8%) 70%
+  );
   box-shadow:
     0 0 0 1px var(--swatch),
-    0 0 14px color-mix(in srgb, var(--swatch) 45%, transparent);
+    0 0 20px color-mix(in srgb, var(--swatch) 55%, transparent);
 }
 .swatch {
-  width: 14px;
-  height: 14px;
-  border-radius: 4px;
-  background: var(--swatch);
-  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 35%);
+  width: 15px;
+  height: 15px;
+  border-radius: 5px;
+  background:
+    radial-gradient(circle at 30% 25%, rgb(255 255 255 / 55%), transparent 55%), var(--swatch);
+  box-shadow:
+    inset 0 0 0 1px rgb(0 0 0 / 30%),
+    0 0 8px color-mix(in srgb, var(--swatch) 60%, transparent);
 }
 kbd {
   font:
@@ -342,8 +413,10 @@ kbd {
   z-index: 20;
   display: grid;
   place-items: center;
-  background: radial-gradient(ellipse at 50% 80%, rgb(242 193 78 / 14%), rgb(8 8 14 / 78%) 70%);
-  backdrop-filter: blur(3px);
+  background:
+    radial-gradient(ellipse at 20% 90%, rgb(255 107 138 / 22%), transparent 55%),
+    radial-gradient(ellipse at 80% 100%, rgb(255 181 71 / 22%), transparent 55%), rgb(7 7 14 / 72%);
+  backdrop-filter: blur(8px) saturate(1.3);
 }
 #menu[hidden] {
   display: none;
@@ -361,9 +434,21 @@ kbd {
   font-size: clamp(34px, 8vw, 64px);
   letter-spacing: -0.03em;
   font-weight: 800;
+  background: linear-gradient(100deg, #fff 20%, var(--ui-accent) 55%, var(--ui-accent-2));
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 6px 30px rgb(255 130 90 / 35%));
+  animation: title-shine 6s ease-in-out infinite alternate;
 }
 .menu-card h1 span {
-  color: var(--ui-accent);
+  color: transparent;
+}
+@keyframes title-shine {
+  to {
+    background-position: 100% 0;
+  }
 }
 .tagline {
   margin: 0 0 14px;
@@ -380,18 +465,25 @@ kbd {
   font: inherit;
   font-weight: 600;
   color: var(--ui-fg);
-  background: color-mix(in srgb, var(--ui-bg) 90%, transparent);
+  background: var(--ui-glass);
   border: 1px solid var(--ui-border);
-  border-radius: 12px;
+  border-radius: 14px;
   cursor: pointer;
+  transition:
+    transform 140ms,
+    border-color 140ms,
+    box-shadow 140ms;
 }
 .menu-btn:hover {
   border-color: var(--ui-accent);
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 45%);
 }
 .menu-btn.primary {
-  color: #1a1a24;
-  background: var(--ui-accent);
-  border-color: var(--ui-accent);
+  color: #1b1220;
+  background: linear-gradient(135deg, var(--ui-accent), var(--ui-accent-2));
+  border-color: transparent;
+  box-shadow: 0 6px 28px rgb(255 120 100 / 40%);
 }
 .hint {
   margin: 18px 0 0;
@@ -414,7 +506,12 @@ kbd {
   color: var(--ui-fg);
   background: rgb(255 255 255 / 6%);
   border: 1px solid var(--ui-border);
-  border-radius: 10px;
+  border-radius: 12px;
+}
+.search-dialog input[type='search']:focus,
+.save-new input:focus {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 0;
 }
 .search-list {
   list-style: none;
