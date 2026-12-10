@@ -1,6 +1,6 @@
 import type { PaintRequest } from '../sim/simulation.ts'
 import { particleIdOf, simIdOf, wallIdOf } from '../sim/tables.ts'
-import { game } from './state.ts'
+import { adjustBrush, game } from './state.ts'
 import type { World } from '../world.ts'
 import { RIGID_KINDS, type BoxKind } from '../physics.ts'
 
@@ -9,6 +9,8 @@ export class Painter {
   private down = false
   /** Pointer was released since the last frame: still emit the final stroke segment. */
   private tail = false
+  /** Current stroke is a right-click erase. */
+  private erasing = false
   private cur = { x: 0, y: 0 }
   private last = { x: 0, y: 0 }
 
@@ -24,17 +26,29 @@ export class Painter {
     this.world = world
     canvas.addEventListener('pointerdown', (e) => {
       if (game.get().screen !== 'playing') return
+      if (this.down) return
       canvas.setPointerCapture(e.pointerId)
       const p = this.at(e)
+      this.erasing = e.button === 2
       this.cur = this.last = p
       const el = game.get().element
-      if ((RIGID_KINDS as readonly string[]).includes(el)) {
+      if (!this.erasing && (RIGID_KINDS as readonly string[]).includes(el)) {
         onBox(el as BoxKind, p.x, p.y)
         return
       }
       this.down = true
       this.tail = false
     })
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault())
+    canvas.addEventListener(
+      'wheel',
+      (e) => {
+        if (game.get().screen !== 'playing') return
+        e.preventDefault()
+        adjustBrush(e.deltaY < 0 ? 1 : -1)
+      },
+      { passive: false },
+    )
     canvas.addEventListener('pointermove', (e) => {
       if (this.down) this.cur = this.at(e)
     })
@@ -58,9 +72,9 @@ export class Painter {
     const s = game.get()
     if (!(this.down || this.tail) || s.screen !== 'playing') return null
     this.tail = false
-    const wall = wallIdOf(s.element)
-    const particle = particleIdOf(s.element)
-    const simId = simIdOf(s.element) ?? (wall || particle ? 0 : undefined)
+    const wall = this.erasing ? 0 : wallIdOf(s.element)
+    const particle = this.erasing ? 0 : particleIdOf(s.element)
+    const simId = this.erasing ? 0 : (simIdOf(s.element) ?? (wall || particle ? 0 : undefined))
     if (simId === undefined) return null
     const req: PaintRequest = {
       wall,

@@ -32,7 +32,7 @@ pnpm dev
 
 The world is a 2D grid simulated entirely on the GPU: a 2x2 block cellular automaton handles gravity, sliding and flow (with fall momentum and splashes), and a second pass handles heat diffusion, phase changes and reactions. Elements are plain data in `src/sim/elements.ts`.
 
-Controls: **Space** pause, **.** step, **S** speed, **[ ]** brush size, **B** brush shape, **C** clear, **/** find an element, **1-9** pick an element in the current category, **Esc** menu, **G** gravity mode, **V** cycle the pressure / wind / temperature view, **M** mute, **Ctrl+S** quick save, **F9** quick load, **Ctrl+O** saves.
+Controls: **Space** pause, **.** step, **S** speed, **[ ]** or **mouse wheel** brush size, **right-drag** erase, **B** brush shape, **C** clear, **/** find an element, **1-9** pick an element in the current category, **Esc** menu, **G** gravity mode, **V** cycle the pressure / wind / temperature view, **M** mute, **Ctrl+S** quick save, **F9** quick load, **Ctrl+O** saves.
 
 In dev mode, press **F2** to toggle the Babylon Inspector (scene tree, physics, GPU info). It is not included in production builds.
 
