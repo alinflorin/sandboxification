@@ -8,6 +8,7 @@ Guidance for Claude Code when working in this repository.
    - `CLAUDE.md` is for Claude/agents: conventions, constraints, decisions and their rationale.
    - `README.md` is for developers and humans: what the project is, how to run/build it, high-level architecture.
    - Any major decision (tech choice, architecture change, simulation model, dependency, file layout) must be recorded in both, in the same change that makes it.
+2. **Originality first.** Sandboxels and The Powder Toy are inspiration only: study how they model elements, mixing, gravity and heat, then build something new. Do not clone their element lists, UI, art or behaviour tables. Aim for fancy new features, original elements, noticeably better physics (very important) and a polished look. Everything simulated runs on the GPU (WGSL compute), and rendering should look good (glow, lighting, heat tint), not just flat pixels.
 
 ## Project overview
 
@@ -60,6 +61,11 @@ Record major decisions here (newest last), with date and rationale.
 - 2026-12-10: **PWA UX** is custom, dependency-free DOM UI in `src/ui/` (`toast.ts`, `dialog.ts`, `ui.css`; native `<dialog>`, `aria-live` toasts, reduced-motion respected). `src/pwa.ts` owns service-worker registration: update dialog (Later/Reload), "ready offline" toast, online/offline toasts, install-prompt toast with an Install action. Babylon gotcha: `Scene.enablePhysics`/`getPhysicsEngine` are only defined by the side-effect import `@babylonjs/core/Physics/joinedPhysicsEngineComponent`; without it, `PhysicsAggregate` throws "No Physics Engine available". `enablePhysics()` in `src/physics.ts` now imports it and throws if enabling fails. Use these helpers for any future in-game notifications instead of `alert`/`confirm`.
 - 2026-12-10: Icon is a pixel-art sandbox (box with sand), source `public/icon.svg`. Oxlint rules `no-new` and `import/no-unassigned-import` are off: Babylon constructors attach to the scene and CSS/side-effect imports are intentional.
 - 2026-12-10: **Debug tooling:** Babylon Inspector (`@babylonjs/inspector`, devDependency), toggled with **F2**, loaded via dynamic import from `src/debug.ts` only when `import.meta.env.DEV`. It is excluded from production builds so the precache stays small.
+- 2026-12-10: **World is 2D** (confirmed by the owner). A 3D voxel mode may come later on the same element rules; 2.5D lighting/depth is an option. Babylon renders the grid via an orthographic camera and a texture quad; Havok rigid bodies are locked to the 2D plane.
+- 2026-12-10: **Game shell** (UI only, no simulation yet). Original design inspired by Sandboxels (top controls, category tabs plus element grid, pause/step/brush size) and The Powder Toy (element search, quick keys), but with its own look: floating glass panels, a bottom dock with category tabs and element chips, a title/pause menu, a settings dialog, and a `/` quick-search palette. State is a tiny dependency-free store (`src/game/store.ts`); `src/game/state.ts` holds game state (screen, pause, speed, brush, selected element, step/clear request tokens that the simulation will consume) and `src/game/settings.ts` holds persisted settings (localStorage, validated on load). `src/sim/elements.ts` is the element catalogue (data only; behaviour rules come later). Shortcuts: Space pause, `.` step, `S` speed, `[` `]` brush size, `B` shape, `C` clear, `/` search, `1`-`9` pick element in the current category, Esc menu. HUD uses plain DOM via `src/ui/dom.ts` (`h()` helper; custom properties go through `style.setProperty`).
+- 2026-12-10: **GPU simulation (first version).** `src/sim/simulation.ts` + `src/sim/shaders.ts` (WGSL via Babylon `ComputeShader`, bindings via storage buffers, output to a storage texture shown on an orthographic-camera quad by `src/world.ts`). Grid 768x432, one u32 per cell: element id (8 bits), temperature in Kelvin (12), fall momentum (4), colour seed (8). Per step: **`move`** = Margolus 2x2 block cellular automaton (offset alternates every step; blocks are disjoint, so it runs in place with no write conflicts) doing signed-density gravity (sinking and rising, so gases/liquids/powders share one rule), diagonal sliding, liquid/gas sideways flow, and **momentum** (falling cells build momentum that turns into splash when blocked); then **`react`** (double buffered) doing energy-conserving heat diffusion with per-element conductivity and **thermal mass**, temperature phase changes (melt/boil/freeze/condense/ignite), pairwise reaction rules and decay. `tick` advances the step counter on the GPU, because params written with `queue.writeBuffer` apply to every dispatch in a frame. Everything is data driven from `src/sim/elements.ts` and packed by `src/sim/tables.ts` (unit tested); add elements there, not in WGSL. 1x speed = 3 steps/frame.
+- 2026-12-10: **Original features so far** (beyond the reference games): temperature as a first-class dimension with thermal mass, fall momentum and splashing, GPU bloom/heat-haze/heat-tint rendering, and new elements (Lumen, Frost, Ember, Gel, Argent, Aether, Moss, Void, Heater, Freezer). Rigid bodies (Havok crates) are locked to the XY plane and live in the same orthographic scene; they do not yet exchange forces with the grid. Ideas queue: sand/liquid ↔ rigid-body coupling (buoyancy, displacement), pressure and wind, per-element lighting with real shadows, reactions that need more than one neighbour, chunk skipping for bigger worlds.
+- 2026-12-10: Babylon gotchas for compute: `StorageBuffer` creation flags default to read/write storage; bindings need an explicit `bindingsMapping`; the storage texture is flipped vertically relative to grid rows (the render shader writes row `H-1-y`); `erasableSyntaxOnly` forbids constructor parameter properties. `window.sim.debugRead()` (dev only) reads the cell grid back for debugging.
 
 ## Commands
 
@@ -73,14 +79,17 @@ Record major decisions here (newest last), with date and rationale.
 - `index.html`, `src/main.ts`: entry; creates the `WebGPUEngine` and an empty scene.
 - `vite.config.ts`: Vite + PWA/Workbox config and web manifest.
 - `pwa-assets.config.ts`, `public/icon.svg`: PWA icon source and generator config.
-- `src/physics.ts`: Havok setup, ground, box spawning (demo).
+- `src/physics.ts`: Havok setup, world bounds, 2D-locked crates.
+- `src/world.ts`: orthographic camera, simulation quad, pointer to cell mapping.
+- `src/game/painter.ts`: pointer input to brush strokes.
 - `src/debug.ts`: dev-only Babylon Inspector (F2).
 - `src/pwa.ts`: service worker registration and PWA UX.
-- `src/ui/`: toast and dialog helpers + styles.
+- `src/ui/`: toast, dialog, HUD, menu, search, settings dialog, brush cursor, shortcuts + styles.
+- `src/game/`: store, game state, persisted settings.
 - `scripts/check-precache.mjs`: build-time precache check.
 - `src/style.css`: fullscreen canvas.
-- `src/sim/`: pure, testable simulation helpers (`grid.ts`) with colocated `*.test.ts`.
+- `src/sim/`: element catalogue and GPU tables (`elements.ts`, `tables.ts`, tested), WGSL (`shaders.ts`), GPU driver (`simulation.ts`), helpers (`grid.ts`) with colocated `*.test.ts`.
 
 ## Status
 
-WebGPU engine boots, Havok physics runs a click-to-drop-box demo, and the PWA works offline. No sand simulation yet.
+The game plays: a GPU falling-sand world with powders, liquids, gases, solids and energy, temperature-driven phase changes, fire spread, acid, brine, moss and more, a brush with shapes and sizes, pause/step/speed, plus Havok crates. Missing: save/load, rigid-body coupling with the grid, sound, mobile tuning, balancing.

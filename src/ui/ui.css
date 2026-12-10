@@ -123,3 +123,321 @@
   color: #1a1a1a;
   font-weight: 600;
 }
+
+/* ---------- Game shell ---------- */
+:root {
+  --ui-scale: 1;
+}
+#hud,
+#menu,
+.search-dialog,
+.settings-dialog {
+  font:
+    14px/1.4 system-ui,
+    sans-serif;
+  color: var(--ui-fg);
+}
+#hud {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  zoom: var(--ui-scale);
+  z-index: 10;
+}
+#hud[hidden] {
+  display: none;
+}
+.hud-panel {
+  position: absolute;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px;
+  background: color-mix(in srgb, var(--ui-bg) 88%, transparent);
+  border: 1px solid var(--ui-border);
+  border-radius: 14px;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 45%);
+}
+.hud-tools {
+  top: 12px;
+  left: 12px;
+  max-width: calc(100% - 140px);
+  flex-wrap: wrap;
+}
+.hud-corner {
+  top: 12px;
+  right: 12px;
+}
+.hud-btn {
+  display: grid;
+  place-items: center;
+  min-width: 36px;
+  height: 36px;
+  padding: 0 6px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--ui-fg);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.hud-btn:hover {
+  background: rgb(255 255 255 / 8%);
+}
+.hud-btn:focus-visible,
+.dock-tab:focus-visible,
+.chip:focus-visible,
+.menu-btn:focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 1px;
+}
+.hud-btn.active {
+  color: #1a1a24;
+  background: var(--ui-accent);
+}
+.hud-value {
+  min-width: 2ch;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.hud-sep {
+  width: 1px;
+  height: 22px;
+  margin: 0 4px;
+  background: var(--ui-border);
+}
+.hud-dock {
+  left: 50%;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  width: min(760px, calc(100% - 24px));
+}
+.dock-tabs,
+.dock-chips {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.dock-tab {
+  flex: none;
+  padding: 5px 12px;
+  font: inherit;
+  color: #a9a9c2;
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.dock-tab:hover {
+  color: var(--ui-fg);
+}
+.dock-tab[aria-selected='true'] {
+  color: var(--ui-fg);
+  background: rgb(255 255 255 / 10%);
+  box-shadow: inset 0 -2px 0 var(--ui-accent);
+}
+.chip,
+.search-list li {
+  --swatch: #fff;
+}
+.chip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  font: inherit;
+  color: var(--ui-fg);
+  background: rgb(255 255 255 / 5%);
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.chip:hover {
+  background: rgb(255 255 255 / 10%);
+}
+.chip[aria-selected='true'] {
+  border-color: var(--swatch);
+  box-shadow:
+    0 0 0 1px var(--swatch),
+    0 0 14px color-mix(in srgb, var(--swatch) 45%, transparent);
+}
+.swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background: var(--swatch);
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 35%);
+}
+kbd {
+  font:
+    11px ui-monospace,
+    monospace;
+  color: #8f8fad;
+}
+.hud-stats {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  font:
+    12px ui-monospace,
+    monospace;
+  color: #8f8fad;
+}
+.hud-stats[hidden] {
+  display: none;
+}
+@media (max-width: 640px) {
+  .hud-dock {
+    width: calc(100% - 16px);
+  }
+  .hud-stats {
+    bottom: auto;
+    top: 64px;
+  }
+}
+
+#brush-cursor {
+  position: fixed;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  border: 2px solid var(--swatch, #fff);
+  background: color-mix(in srgb, var(--swatch, #fff) 14%, transparent);
+  pointer-events: none;
+  z-index: 5;
+}
+#brush-cursor[hidden] {
+  display: none;
+}
+
+/* Title / pause menu */
+#menu {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(ellipse at 50% 80%, rgb(242 193 78 / 14%), rgb(8 8 14 / 78%) 70%);
+  backdrop-filter: blur(3px);
+}
+#menu[hidden] {
+  display: none;
+}
+.menu-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 28px 36px;
+  animation: toast-in 240ms ease-out;
+}
+.menu-card h1 {
+  margin: 0;
+  font-size: clamp(34px, 8vw, 64px);
+  letter-spacing: -0.03em;
+  font-weight: 800;
+}
+.menu-card h1 span {
+  color: var(--ui-accent);
+}
+.tagline {
+  margin: 0 0 14px;
+  color: #a9a9c2;
+}
+.menu-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(260px, 80vw);
+}
+.menu-btn {
+  padding: 11px 16px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--ui-fg);
+  background: color-mix(in srgb, var(--ui-bg) 90%, transparent);
+  border: 1px solid var(--ui-border);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.menu-btn:hover {
+  border-color: var(--ui-accent);
+}
+.menu-btn.primary {
+  color: #1a1a24;
+  background: var(--ui-accent);
+  border-color: var(--ui-accent);
+}
+.hint {
+  margin: 18px 0 0;
+  font-size: 12px;
+  color: #77779a;
+  text-align: center;
+}
+
+/* Search + settings dialogs */
+.search-dialog {
+  width: min(420px, 92vw);
+  padding: 12px;
+  margin-top: 12vh;
+}
+.search-dialog input[type='search'] {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 10px 12px;
+  font: inherit;
+  color: var(--ui-fg);
+  background: rgb(255 255 255 / 6%);
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+}
+.search-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+.search-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.search-list li[aria-selected='true'] {
+  background: rgb(255 255 255 / 10%);
+}
+.search-list small {
+  margin-left: auto;
+  color: #8f8fad;
+}
+.settings-dialog {
+  width: min(380px, 92vw);
+}
+.settings-dialog .row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+  padding: 8px 0;
+}
+.settings-dialog .row input[type='range'] {
+  flex: 1;
+  accent-color: var(--ui-accent);
+}
+.settings-dialog .row input[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--ui-accent);
+}
