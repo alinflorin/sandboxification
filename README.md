@@ -19,7 +19,7 @@ A modern browser-based falling-sand / powder sandbox, in the spirit of [Sandboxe
 
 ## Status
 
-Early but playable: a WebGPU compute-shader falling-sand world (sand, water, lava, fire, acid, ice and 70 more elements, from thermite and neon to concrete and quicksilver) where **temperature matters**: things melt, boil, freeze, ignite and glow. Pick an element from the dock, paint with the mouse, and drop Havok crates from the Rigid tab.
+Early but playable: a WebGPU compute-shader falling-sand world (sand, water, lava, fire, acid, ice and about 160 elements, from thermite and neon to cloners, portals, lasers and plutonium) where **temperature matters**: things melt, boil, freeze, ignite and glow. Pick an element from the dock, paint with the mouse, and drop Havok crates from the Rigid tab.
 
 ## Getting started
 
@@ -65,3 +65,10 @@ The simulation skips idle air: `react` and `move` return early where a cell or b
 ### Environment-aware reactions
 
 Reactions can depend on temperature and air pressure and can trade heat (salt melts ice and chills it, acid eats metal faster when warm, steam under pressure condenses, coal under extreme pressure and heat becomes diamond, flames die in a vacuum). Wind also cools exposed hot matter. See `environmentRules()` in `src/sim/tables.ts`.
+
+### Layers beyond the matter grid
+
+- **Walls** (own layer): wall, stasis, air block, drafts, liquid/powder/gas-only gates, void, electric gate, zero-g, absorber.
+- **Fast particles**: photons (they refract through glass, split into colours in a prism, bounce off mirrors, pass coloured filters), neutrons (moderated by water, they split plutonium and uranite), electrons and protons. Lasers, beacons, plasma and radioactive matter emit them.
+- **Circuit parts with memory**: cloners and converters remember an element, portals and WiFi link by temperature channel, plus delay, detector, heat/frost/pressure/vacuum/light sensors, tesla coil, pumps.
+- **Newtonian gravity** (G key, last mode): matter attracts matter; black holes, white holes and gravity wells are heavy elements.

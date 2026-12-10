@@ -9,7 +9,10 @@ import {
   AIRPREP_WGSL,
   AIRSTEP_WGSL,
   MOVE_WGSL,
+  NGFIELD_WGSL,
+  NGMASS_WGSL,
   PAINT_WGSL,
+  PARTICLES_WGSL,
   REACT_WGSL,
   RENDER_WGSL,
   SENSE_WGSL,
@@ -21,9 +24,8 @@ import {
   ELEMENT_STRIDE,
   F,
   buildElementTable,
-  buildRuleTable,
+  buildGpuTable,
   buildRules,
-  RULE_STRIDE,
 } from './tables.ts'
 
 export interface PaintRequest {
@@ -36,6 +38,10 @@ export interface PaintRequest {
   shape: 'circle' | 'square'
   /** Simulation element id (0 = erase). */
   simId: number
+  /** Wall type to paint into the wall layer instead (see walls.ts), 0 = none. */
+  wall?: number
+  /** Particle kind to spawn instead (1 photon, 2 neutron, 3 electron, 4 proton), 0 = none. */
+  particle?: number
 }
 
 export interface FrameInput {
@@ -47,7 +53,7 @@ export interface FrameInput {
   frame: number
   /** Debug view: 0 none, 1 pressure, 2 wind, 3 temperature. */
   overlay: number
-  /** Gravity mode: 0 down, 1 up, 2 left, 3 right, 4 inward (radial), 5 outward. */
+  /** Gravity mode: 0 down, 1 up, 2 left, 3 right, 4 inward (radial), 5 outward, 6 Newtonian. */
   gravity: number
 }
 
@@ -101,6 +107,8 @@ export interface WorldStats {
 
 export const MAX_BODIES = 32
 const SENSE_STRIDE = 16
+/** Words in the particle state buffer: 256 header words (ring counter, portals, wifi) + 4096 particles x 8. */
+const PSTATE_WORDS = 256 + 4096 * 8
 
 function pair<T>(f: (p: 0 | 1) => T): [T, T] {
   return [f(0), f(1)]
@@ -120,6 +128,11 @@ export class Simulation {
   private readonly paint: [ComputeShader, ComputeShader]
   private readonly render: [ComputeShader, ComputeShader]
   private readonly tick: ComputeShader
+  private readonly walls: StorageBuffer
+  private readonly pstate: StorageBuffer
+  private readonly particles: [ComputeShader, ComputeShader]
+  private readonly ngMass: [ComputeShader, ComputeShader]
+  private readonly ngField: ComputeShader
   private readonly airs: [StorageBuffer, StorageBuffer]
   private readonly airSrc: StorageBuffer
   private readonly airPrep: [ComputeShader, ComputeShader]
@@ -158,15 +171,26 @@ export class Simulation {
 
     const elemTable = buildElementTable()
     this.fillByElement = elemTable
-    const elems = new StorageBuffer(engine, elemTable.byteLength)
-    elems.update(elemTable)
-
-    const rules = buildRuleTable(buildRules())
-    const ruleBuf = new StorageBuffer(engine, rules.byteLength)
-    ruleBuf.update(rules)
+    // One read-only table: element records, then the rules (WebGPU allows 8 storage buffers).
+    const rules = buildRules()
+    const gpu = buildGpuTable(rules)
+    const elems = new StorageBuffer(engine, gpu.table.byteLength)
+    elems.update(gpu.table)
     this.paramsU32[0] = width
     this.paramsU32[1] = height
-    this.paramsU32[3] = rules.length / RULE_STRIDE
+    this.paramsU32[3] = rules.length
+    this.paramsU32[20] = gpu.ruleBase
+    this.paramsU32[21] = gpu.wildGroup
+
+    this.walls = new StorageBuffer(engine, bytes)
+    this.walls.update(new Uint32Array(width * height))
+    this.pstate = new StorageBuffer(engine, PSTATE_WORDS * 4)
+    this.pstate.update(new Uint32Array(PSTATE_WORDS))
+    const plight = new StorageBuffer(engine, bytes)
+    plight.update(new Uint32Array(width * height))
+    const ngMass = new StorageBuffer(engine, (width / 16) * (height / 16) * 4)
+    const ngf = new StorageBuffer(engine, (width / 4) * (height / 4) * 8)
+    ngf.update(new Float32Array((width / 4) * (height / 4) * 2))
 
     this.params = new StorageBuffer(engine, 128)
     const airBytes = (width / 4) * (height / 4) * 16
@@ -208,7 +232,11 @@ export class Simulation {
         counter: 3,
         air: 4,
         bodies: 5,
+        walls: 6,
+        ngf: 7,
       })
+      cs.setStorageBuffer('walls', this.walls)
+      cs.setStorageBuffer('ngf', ngf)
       cs.setStorageBuffer('air', this.airs[1 - p])
       cs.setStorageBuffer('bodies', this.bodiesBuf)
       cs.setStorageBuffer('cells', this.cells[p])
@@ -224,27 +252,47 @@ export class Simulation {
         elems: 2,
         params: 3,
         counter: 4,
-        rules: 5,
-        air: 6,
+        air: 5,
+        walls: 6,
+        pstate: 7,
       })
+      cs.setStorageBuffer('walls', this.walls)
+      cs.setStorageBuffer('pstate', this.pstate)
       cs.setStorageBuffer('air', this.airs[1 - p])
       cs.setStorageBuffer('src', this.cells[p])
       cs.setStorageBuffer('dst', this.cells[1 - p])
       cs.setStorageBuffer('elems', elems)
       cs.setStorageBuffer('params', this.params)
       cs.setStorageBuffer('counter', counter)
-      cs.setStorageBuffer('rules', ruleBuf)
       return cs
     })
     this.paint = pair((p) => {
-      const cs = make(`paint${p}`, PAINT_WGSL, { cells: 0, elems: 1, params: 2 })
+      const cs = make(`paint${p}`, PAINT_WGSL, {
+        cells: 0,
+        elems: 1,
+        params: 2,
+        walls: 3,
+        pstate: 4,
+      })
+      cs.setStorageBuffer('walls', this.walls)
+      cs.setStorageBuffer('pstate', this.pstate)
       cs.setStorageBuffer('cells', this.cells[p])
       cs.setStorageBuffer('elems', elems)
       cs.setStorageBuffer('params', this.params)
       return cs
     })
     this.render = pair((p) => {
-      const cs = make(`render${p}`, RENDER_WGSL, { cells: 0, elems: 1, params: 2, tex: 3, air: 4 })
+      const cs = make(`render${p}`, RENDER_WGSL, {
+        cells: 0,
+        elems: 1,
+        params: 2,
+        tex: 3,
+        air: 4,
+        walls: 5,
+        plight: 6,
+      })
+      cs.setStorageBuffer('walls', this.walls)
+      cs.setStorageBuffer('plight', plight)
       cs.setStorageBuffer('air', this.airs[p])
       cs.setStorageBuffer('cells', this.cells[p])
       cs.setStorageBuffer('elems', elems)
@@ -259,7 +307,9 @@ export class Simulation {
         params: 2,
         bodies: 3,
         src: 4,
+        walls: 5,
       })
+      cs.setStorageBuffer('walls', this.walls)
       cs.setStorageBuffer('cells', this.cells[p])
       cs.setStorageBuffer('elems', elems)
       cs.setStorageBuffer('params', this.params)
@@ -301,6 +351,37 @@ export class Simulation {
       cs.setStorageBuffer('elems', elems)
       return cs
     })
+    this.particles = pair((p) => {
+      const cs = make(`particles${p}`, PARTICLES_WGSL, {
+        cells: 0,
+        elems: 1,
+        params: 2,
+        counter: 3,
+        walls: 4,
+        pstate: 5,
+        plight: 6,
+      })
+      cs.setStorageBuffer('cells', this.cells[p])
+      cs.setStorageBuffer('elems', elems)
+      cs.setStorageBuffer('params', this.params)
+      cs.setStorageBuffer('counter', counter)
+      cs.setStorageBuffer('walls', this.walls)
+      cs.setStorageBuffer('pstate', this.pstate)
+      cs.setStorageBuffer('plight', plight)
+      return cs
+    })
+    this.ngMass = pair((p) => {
+      const cs = make(`ngmass${p}`, NGMASS_WGSL, { cells: 0, elems: 1, params: 2, mass: 3 })
+      cs.setStorageBuffer('cells', this.cells[p])
+      cs.setStorageBuffer('elems', elems)
+      cs.setStorageBuffer('params', this.params)
+      cs.setStorageBuffer('mass', ngMass)
+      return cs
+    })
+    this.ngField = make('ngfield', NGFIELD_WGSL, { mass: 0, params: 1, ngf: 2 })
+    this.ngField.setStorageBuffer('mass', ngMass)
+    this.ngField.setStorageBuffer('params', this.params)
+    this.ngField.setStorageBuffer('ngf', ngf)
     this.tick = make('tick', TICK_WGSL, { counter: 0 })
     this.tick.setStorageBuffer('counter', counter)
   }
@@ -320,6 +401,9 @@ export class Simulation {
       ...this.airStep,
       ...this.sense,
       ...this.stats,
+      ...this.particles,
+      ...this.ngMass,
+      this.ngField,
       this.tick,
     ]
   }
@@ -363,6 +447,22 @@ export class Simulation {
     )
   }
 
+  /** Reads the wall layer back (for saving), one byte per cell. */
+  async readWalls(): Promise<Uint8Array> {
+    const data = await this.walls.read(undefined, undefined, undefined, true)
+    const u = new Uint32Array(
+      data.buffer.slice(data.byteOffset, data.byteOffset + this.width * this.height * 4),
+    )
+    return Uint8Array.from(u, (v) => v & 255)
+  }
+
+  /** Replaces the wall layer (loading a save). */
+  writeWalls(bytes: Uint8Array | undefined): void {
+    const u = new Uint32Array(this.width * this.height)
+    if (bytes) for (let i = 0; i < u.length; i++) u[i] = bytes[i] ?? 0
+    this.walls.update(u)
+  }
+
   /** Replaces the whole world (loading a save). Air is reset to calm. */
   writeCells(data: Uint32Array): void {
     if (data.length !== this.width * this.height) throw new Error('Save does not match the grid.')
@@ -400,6 +500,8 @@ export class Simulation {
       this.clearPending = false
       this.cells[0].update(this.initCells)
       this.cells[1].update(this.initCells)
+      this.walls.update(new Uint32Array(this.width * this.height))
+      this.pstate.update(new Uint32Array(PSTATE_WORDS))
       const calm = new Float32Array((this.width / 4) * (this.height / 4) * 4)
       this.airs[0].update(calm)
       this.airs[1].update(calm)
@@ -413,7 +515,9 @@ export class Simulation {
     if (p) {
       u[5] = p.simId
       u[6] = p.shape === 'circle' ? 0 : 1
-      u[7] = this.fillFor(p.simId)
+      u[7] = p.wall || p.particle ? 255 : this.fillFor(p.simId)
+      u[17] = p.wall ?? 0
+      u[18] = p.particle ?? 0
       f[8] = p.x0
       f[9] = p.y0
       f[10] = p.x1
@@ -434,6 +538,13 @@ export class Simulation {
     const my = Math.ceil(this.height / 16)
     const ax = Math.ceil(this.width / 4 / 8)
     const ay = Math.ceil(this.height / 4 / 8)
+    if (input.gravity === 6) {
+      this.ngMass[this.cur]!.dispatch(
+        Math.ceil(this.width / 16 / 8),
+        Math.ceil(this.height / 16 / 8),
+      )
+      this.ngField.dispatch(ax, ay)
+    }
     for (let i = 0; i < input.steps; i++) {
       const sk = this.skip
       if (!sk.air) {
@@ -441,6 +552,7 @@ export class Simulation {
         this.airStep[this.cur]!.dispatch(ax, ay)
       }
       if (!sk.move) this.move[this.cur]!.dispatch(mx, my)
+      this.particles[this.cur]!.dispatch(64)
       if (!sk.react)
         this.react[this.cur]!.dispatch(Math.ceil(this.width / 8), Math.ceil(this.height / 8))
       this.tick.dispatch(1)

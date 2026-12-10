@@ -10,9 +10,12 @@ import {
   buildRules,
   simIdOf,
   RULE_STRIDE,
+  particleIdOf,
+  wallIdOf,
 } from './tables.ts'
 
 const off = (id: string) => simIdOf(id)! * ELEMENT_STRIDE
+const offOf = off
 
 describe('GPU tables', () => {
   const t = buildElementTable()
@@ -70,8 +73,21 @@ describe('GPU tables', () => {
     expect(t[off('stone') + F.windK]!).toBe(0)
   })
 
-  it('keeps every element id inside the 128 slots the stats pass counts', () => {
-    expect(SIM_ELEMENTS.length).toBeLessThan(128)
+  it('keeps the elements the sound engine listens for inside the 128 slots the stats pass counts', () => {
+    for (const id of [
+      'fire',
+      'lava',
+      'water',
+      'steam',
+      'bolt',
+      'blast',
+      'ember',
+      'spark',
+      'smoke',
+    ]) {
+      expect(simIdOf(id)!).toBeLessThan(128)
+    }
+    expect(SIM_ELEMENTS.length).toBeLessThan(255)
   })
 
   it('encodes electric parts', () => {
@@ -94,5 +110,36 @@ describe('GPU tables', () => {
     expect(tbl[off('switch-on') + F.flipTo]).toBe(simIdOf('switch'))
     expect(tbl[off('bolt') + F.grow]).toBeGreaterThan(0)
     expect(tbl[off('bolt') + F.flags]! & 4).toBe(4)
+  })
+
+  it('packs the extension fields (emission, behaviour, fission, mass)', () => {
+    const tbl = buildElementTable()
+    expect(tbl[offOf('laser-right') + F.emit]! & 15).toBe(1)
+    expect((tbl[offOf('laser-right') + F.emit]! >> 7) & 1).toBe(1)
+    expect(tbl[offOf('cloner') + F.behave]!).toBe(1)
+    expect(tbl[offOf('cloner') + F.xflags]! & 4).toBe(4)
+    expect(tbl[offOf('glass') + F.xflags]! & 1).toBe(1)
+    expect(tbl[offOf('plutonium') + F.fission]!).toBeGreaterThan(0)
+    expect(tbl[offOf('blackhole') + F.mass]!).toBeGreaterThan(128)
+    expect(tbl[offOf('whitehole') + F.mass]!).toBeLessThan(128)
+    expect(tbl[offOf('tesla') + F.param]!).toBe(simIdOf('bolt'))
+  })
+
+  it('has unique wall ids and spawnable particles', () => {
+    const walls = ELEMENTS.filter((e) => e.wall).map((e) => e.wall)
+    expect(new Set(walls).size).toBe(walls.length)
+    expect(wallIdOf('w-wall')).toBe(1)
+    expect(particleIdOf('photon')).toBe(1)
+    expect(particleIdOf('sand')).toBe(0)
+  })
+
+  it('supports environment conditions and wildcard rules in the rule table', () => {
+    const rules = buildRules()
+    const tbl = buildRuleTable(rules)
+    const i = rules.findIndex((r) => r.a === 'coal' && r.to === 'diamond')
+    expect(i).toBeGreaterThanOrEqual(0)
+    expect(tbl[i * RULE_STRIDE + 4]!).toBe(700)
+    const w = rules.findIndex((r) => r.a === '+' && r.b === 'blackhole')
+    expect(tbl[w * RULE_STRIDE]!).toBe(254)
   })
 })

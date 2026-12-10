@@ -20,7 +20,7 @@ import {
 } from './physics.ts'
 import { audio } from './audio/audio.ts'
 import { initPersistence } from './game/persist.ts'
-import { simIdOf } from './sim/tables.ts'
+import { particleIdOf, simIdOf, wallIdOf } from './sim/tables.ts'
 import { getElement } from './sim/elements.ts'
 import { setupPwa } from './pwa.ts'
 import { game } from './game/state.ts'
@@ -206,7 +206,12 @@ async function main() {
     // Sound that follows the world.
     const active = s.screen === 'playing' && !s.simPaused
     const cat = paint ? getElement(s.element)?.category : undefined
-    audio.brushing(cat && simIdOf(s.element) !== undefined ? cat : null, s.brushSize / 24)
+    audio.brushing(
+      cat && (simIdOf(s.element) !== undefined || wallIdOf(s.element) || particleIdOf(s.element))
+        ? cat
+        : null,
+      s.brushSize / 24,
+    )
     audio.ambient(sim.worldStats(), active)
   })
 
@@ -220,7 +225,18 @@ async function main() {
       x1: number,
       y1: number,
       radius = 0,
-    ) => pendingPaints.push({ x0, y0, x1, y1, radius, shape: 'circle', simId: simIdOf(id) ?? 0 })
+    ) =>
+      pendingPaints.push({
+        x0,
+        y0,
+        x1,
+        y1,
+        radius,
+        shape: 'circle',
+        simId: simIdOf(id) ?? 0,
+        wall: wallIdOf(id),
+        particle: particleIdOf(id),
+      })
   }
   if (import.meta.env.DEV) void import('./debug.ts').then((m) => m.setupDebug(scene))
   engine.runRenderLoop(() => {

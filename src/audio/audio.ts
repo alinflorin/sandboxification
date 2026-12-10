@@ -195,6 +195,7 @@ class AudioEngine {
       circuit: 740,
       force: 587,
       rigid: 220,
+      wall: 196,
       tool: 440,
     }
     const f = base[category]
@@ -236,6 +237,7 @@ class AudioEngine {
       circuit: { type: 'bandpass', f: 4200, q: 3, g: 0.14 },
       force: { type: 'lowpass', f: 600, q: 1, g: 0.2 },
       rigid: { type: 'lowpass', f: 400, q: 1, g: 0.0 },
+      wall: { type: 'bandpass', f: 240, q: 1.2, g: 0.14 },
       tool: { type: 'highpass', f: 1500, q: 0.7, g: 0.08 },
     }[kind]
     if (this.brushKind !== kind) {

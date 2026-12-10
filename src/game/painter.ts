@@ -1,5 +1,5 @@
 import type { PaintRequest } from '../sim/simulation.ts'
-import { simIdOf } from '../sim/tables.ts'
+import { particleIdOf, simIdOf, wallIdOf } from '../sim/tables.ts'
 import { game } from './state.ts'
 import type { World } from '../world.ts'
 import { RIGID_KINDS, type BoxKind } from '../physics.ts'
@@ -58,9 +58,13 @@ export class Painter {
     const s = game.get()
     if (!(this.down || this.tail) || s.screen !== 'playing') return null
     this.tail = false
-    const simId = simIdOf(s.element)
+    const wall = wallIdOf(s.element)
+    const particle = particleIdOf(s.element)
+    const simId = simIdOf(s.element) ?? (wall || particle ? 0 : undefined)
     if (simId === undefined) return null
     const req: PaintRequest = {
+      wall,
+      particle,
       x0: this.last.x,
       y0: this.last.y,
       x1: this.cur.x,

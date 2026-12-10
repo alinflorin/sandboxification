@@ -13,7 +13,7 @@
  */
 
 const COMMON = /* wgsl */ `
-const ES: u32 = 30u;
+const ES: u32 = 36u;
 const AMBIENT_CELL: u32 = 75008u; // 293 << 8
 
 fn hash(x: u32) -> u32 {
@@ -29,6 +29,27 @@ fn ty(c: u32) -> u32 { return c & 255u; }
 fn temp_of(c: u32) -> u32 { return (c >> 8u) & 4095u; }
 fn mom_of(c: u32) -> u32 { return (c >> 20u) & 15u; }
 fn with_mom(c: u32, m: u32) -> u32 { return (c & 0xFF0FFFFFu) | (min(m, 15u) << 20u); }
+fn with_temp(c: u32, T: u32) -> u32 { return (c & 0xFFF000FFu) | (min(T, 4095u) << 8u); }
+`
+
+// Fast particles live in one atomic word buffer (also holds the portal and wifi channels):
+//   [0] ring counter, [8..71] portal slots, [72..135] wifi stamps, [256..] particles, 8 words each:
+//   x, y, vx, vy (f32 bits), kind, life, data, spare.
+const PSTATE_FNS = /* wgsl */ `
+const PBASE: u32 = 256u;
+const MAXP: u32 = 4096u;
+fn spawn_particle(pos: vec2<f32>, vel: vec2<f32>, kind: u32, data: u32, life: u32) {
+  let slot = atomicAdd(&pstate[0], 1u) % MAXP;
+  let o = PBASE + slot * 8u;
+  atomicStore(&pstate[o + 4u], 0u);
+  atomicStore(&pstate[o], bitcast<u32>(pos.x));
+  atomicStore(&pstate[o + 1u], bitcast<u32>(pos.y));
+  atomicStore(&pstate[o + 2u], bitcast<u32>(vel.x));
+  atomicStore(&pstate[o + 3u], bitcast<u32>(vel.y));
+  atomicStore(&pstate[o + 5u], life);
+  atomicStore(&pstate[o + 6u], data);
+  atomicStore(&pstate[o + 4u], kind);
+}
 `
 
 // Rigid bodies (Havok crates) are uploaded as two vec4 per body:
@@ -71,6 +92,8 @@ ${COMMON}
 @group(0) @binding(3) var<storage, read> counter : array<u32>;
 @group(0) @binding(4) var<storage, read> air : array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read> bodies : array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read> walls : array<u32>;
+@group(0) @binding(7) var<storage, read> ngf : array<vec2<f32>>;
 ${ELEM_ACCESS}
 ${BODY_FNS}
 
@@ -164,7 +187,31 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // Gravity direction: 0 down, 1 up, 2 left, 3 right, 4 toward the world centre, 5 away from it.
+  // Walls (separate layer): solid walls, stasis and closed electric gates lock their cells like a
+  // rigid body does. Filter walls revert the whole block if a wrong kind of matter got in.
+  let q0 = q;
+  var wl = array<u32, 4>(walls[idx[0]], walls[idx[1]], walls[idx[2]], walls[idx[3]]);
+  var zerog = false;
+  var gateOpen = false;
+  for (var i = 0u; i < 4u; i++) {
+    if (wl[i] == 13u) { zerog = true; }
+    if (wl[i] == 12u) {
+      for (var j = 0u; j < 4u; j++) {
+        let f = elems[ty(q0[j]) * ES + 22u];
+        if ((f & 2u) != 0u && (f & 8u) == 0u && mom_of(q0[j]) >= 14u) { gateOpen = true; }
+      }
+    }
+  }
+  for (var i = 0u; i < 4u; i++) {
+    if (!lock[i] && (wl[i] == 1u || wl[i] == 2u || (wl[i] == 12u && !gateOpen))) {
+      saved[i] = q[i];
+      q[i] = 255u;
+      lock[i] = true;
+    }
+  }
+
+  // Gravity direction: 0 down, 1 up, 2 left, 3 right, 4 toward the world centre, 5 away from it,
+  // 6 Newtonian (a little downward pull plus the pull of all the mass in the world), 7 none.
   // The block is rotated so that "down" in the code below is the real gravity direction.
   var gmode = params[16];
   if (gmode >= 4u) {
@@ -172,22 +219,31 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gmode == 5u) { d = -d; }
     if (abs(d.x) > abs(d.y)) { gmode = select(2u, 3u, d.x > 0.0); } else { gmode = select(1u, 0u, d.y > 0.0); }
   }
+  if (gmode == 6u) {
+    let AWn = W / 4u;
+    let f = ngf[min((y0 + 1u) / 4u, H / 4u - 1u) * AWn + min((x0 + 1u) / 4u, AWn - 1u)];
+    let d = vec2<f32>(f.x, f.y + 0.5);
+    if (dot(d, d) < 0.0625) { gmode = 7u; }
+    else if (abs(d.x) > abs(d.y)) { gmode = select(2u, 3u, d.x > 0.0); }
+    else { gmode = select(1u, 0u, d.y > 0.0); }
+  }
+  if (zerog) { gmode = 7u; }
   var vmap = array<u32, 4>(0u, 1u, 2u, 3u);
   if (gmode == 1u) { vmap = array<u32, 4>(2u, 3u, 0u, 1u); }
   if (gmode == 2u) { vmap = array<u32, 4>(1u, 3u, 0u, 2u); }
   if (gmode == 3u) { vmap = array<u32, 4>(0u, 2u, 1u, 3u); }
-  if (gmode != 0u) {
+  if (gmode != 0u && gmode != 7u) {
     let rq = q;
     for (var v = 0u; v < 4u; v++) { q[v] = rq[vmap[v]]; }
   }
 
   // 1. Gravity: heavier cells sink through lighter ones (gases have negative density and rise).
   for (var col = 0u; col < 2u; col++) {
-    if (can_swap(q[col], q[col + 2u], 255u, &s)) { fall(&q, col, col + 2u); }
+    if (gmode != 7u && can_swap(q[col], q[col + 2u], 255u, &s)) { fall(&q, col, col + 2u); }
   }
 
   // 2. Slide diagonally off blocked columns (powder piles, liquid cascades).
-  for (var col = 0u; col < 2u; col++) {
+  for (var col = 0u; col < 2u && gmode != 7u; col++) {
     let tt = ty(q[col]);
     let k = kind_of(tt);
     if (k == 1u || k == 2u) {
@@ -201,7 +257,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
   // Gases slide diagonally upward around obstacles.
-  for (var col = 0u; col < 2u; col++) {
+  for (var col = 0u; col < 2u && gmode != 7u; col++) {
     let gt = ty(q[col + 2u]);
     if (kind_of(gt) == 3u) {
       let up = ty(q[col]);
@@ -242,7 +298,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  if (gmode != 0u) {
+  if (gmode != 0u && gmode != 7u) {
     let vq = q;
     for (var v = 0u; v < 4u; v++) { q[vmap[v]] = vq[v]; }
   }
@@ -282,6 +338,18 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   for (var i = 0u; i < 4u; i++) {
     if (lock[i]) { q[i] = saved[i]; }
   }
+  // Filter walls: undo the block's moves if the wrong kind of matter was shoved into one.
+  for (var i = 0u; i < 4u; i++) {
+    let fw = wl[i];
+    if (fw >= 8u && fw <= 10u && q[i] != q0[i]) {
+      let k = kind_of(ty(q[i]));
+      if (ty(q[i]) != 0u && !((fw == 8u && k == 2u) || (fw == 9u && k == 1u) || (fw == 10u && k == 3u))) {
+        q = q0;
+        for (var j = 0u; j < 4u; j++) { if (lock[j]) { q[j] = saved[j]; } }
+        break;
+      }
+    }
+  }
   cells[idx[0]] = q[0];
   cells[idx[1]] = q[1];
   cells[idx[2]] = q[2];
@@ -296,8 +364,10 @@ ${COMMON}
 @group(0) @binding(2) var<storage, read> elems : array<u32>;
 @group(0) @binding(3) var<storage, read> params : array<u32>;
 @group(0) @binding(4) var<storage, read> counter : array<u32>;
-@group(0) @binding(5) var<storage, read> rules : array<u32>;
-@group(0) @binding(6) var<storage, read> air : array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> air : array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read> walls : array<u32>;
+@group(0) @binding(7) var<storage, read_write> pstate : array<atomic<u32>>;
+${PSTATE_FNS}
 
 const RATE: f32 = 0.22;
 
@@ -319,6 +389,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let i = gid.y * Wu + gid.x;
 
   let c = src[i];
+  // Walls: stasis and solid walls freeze their cell, void walls erase matter.
+  let wlh = walls[i];
+  if (wlh == 1u || wlh == 2u) { dst[i] = c; return; }
+  if (wlh == 11u && ty(c) != 0u) { dst[i] = AMBIENT_CELL; return; }
   var t = ty(c);
   let T0 = temp_of(c);
   var s = hash(i * 2654435761u + counter[0] * 40503u + 7u);
@@ -370,26 +444,91 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if ((rnd(&s) & 255u) < u32(min(255.0, 90.0 + over * 400.0))) { t = elems[t * ES + 21u]; }
   }
 
-  // Pairwise reactions against one random neighbour.
+  // Pairwise reactions against one random neighbour. Rules live after the element records in the
+  // same table; a (254) matches any matter, 255 anything, and conditions limit temperature/pressure.
   let nt = ty(nb[rnd(&s) & 3u]);
-  let rc = params[3];
-  for (var r = 0u; r < rc; r++) {
-    let o = r * 8u;
-    let ra = rules[o];
-    if (ra != t && ra != 255u) { continue; }
-    let rb = rules[o + 1u];
-    if (rb != nt && rb != 255u) { continue; }
-    // Environment conditions: own temperature and local air pressure (0 = no limit).
-    let tHi = rules[o + 5u];
-    if (T < rules[o + 4u] || (tHi > 0u && T > tHi)) { continue; }
-    let pc = rules[o + 6u];
-    let pMin = pc & 255u;
-    let pMax = (pc >> 8u) & 255u;
-    if ((pMin > 0u && pr < f32(i32(pMin) - 128)) || (pMax > 0u && pr > f32(i32(pMax) - 128))) { continue; }
-    if ((rnd(&s) & 255u) < rules[o + 3u]) {
-      t = rules[o + 2u];
-      T = u32(clamp(i32(T) + i32(rules[o + 7u]) - 128, 0, 4095));
-      break;
+  let rb = params[20];
+  // The index (start, count) per subject element sits after the rules; group n holds wildcards.
+  let ib = rb + params[3] * 8u;
+  for (var grpPass = 0u; grpPass < 2u; grpPass++) {
+    let grp = select(t, params[21], grpPass == 1u);
+    let first = elems[ib + grp * 2u];
+    let last = first + elems[ib + grp * 2u + 1u];
+    var hit = false;
+    for (var r = first; r < last; r++) {
+      let o = rb + r * 8u;
+      let ra = elems[o];
+      if (grpPass == 1u && ra != 255u && !(ra == 254u && t != 0u)) { continue; }
+      let rbb = elems[o + 1u];
+      if (rbb != nt && rbb != 255u && !(rbb == 254u && nt != 0u)) { continue; }
+      if (ra >= 254u && t == rbb) { continue; }
+      // Environment conditions: own temperature and local air pressure (0 = no limit).
+      let tHi = elems[o + 5u];
+      if (T < elems[o + 4u] || (tHi > 0u && T > tHi)) { continue; }
+      let pc = elems[o + 6u];
+      let pMin = pc & 255u;
+      let pMax = (pc >> 8u) & 255u;
+      if ((pMin > 0u && pr < f32(i32(pMin) - 128)) || (pMax > 0u && pr > f32(i32(pMax) - 128))) { continue; }
+      if ((rnd(&s) & 255u) < elems[o + 3u]) {
+        t = elems[o + 2u];
+        T = u32(clamp(i32(T) + i32(elems[o + 7u]) - 128, 0, 4095));
+        hit = true;
+        break;
+      }
+    }
+    if (hit) { break; }
+  }
+
+  // Cloners, converters, portals, power voids and tesla coils work through their neighbours.
+  var seedByte = (c >> 24u) & 255u;
+  let selfBh = elems[t * ES + 32u];
+  if ((selfBh == 1u || selfBh == 2u) && seedByte == 0u) {
+    // Without memory, a cloner or converter adopts the first ordinary matter it touches.
+    let o0 = rnd(&s) & 3u;
+    for (var k = 0u; k < 4u; k++) {
+      let ntp = ty(nb[(k + o0) & 3u]);
+      if (ntp != 0u && (elems[ntp * ES + 30u] & 4u) == 0u) { seedByte = ntp; break; }
+    }
+  }
+  if (t == 0u) {
+    for (var n = 0u; n < 4u; n++) {
+      let nc = nb[n];
+      let nt2 = ty(nc);
+      let nbh = elems[nt2 * ES + 32u];
+      if (nbh == 0u) { continue; }
+      if (nbh == 1u) {
+        let ct = (nc >> 24u) & 255u;
+        let powered = (elems[nt2 * ES + 30u] & 8u) != 0u;
+        if (ct != 0u && (!powered || mom_of(nc) >= 14u) && (rnd(&s) & 3u) == 0u) {
+          t = ct;
+          T = elems[ct * ES + 14u];
+          break;
+        }
+      } else if (nbh == 4u) {
+        let w = atomicExchange(&pstate[8u + ((temp_of(nc) / 20u) & 63u)], 0u);
+        if (w != 0u) { dst[i] = w; return; }
+      } else if (nbh == 11u && mom_of(nc) >= 14u && (rnd(&s) & 15u) == 0u) {
+        t = elems[nt2 * ES + 33u];
+        break;
+      }
+    }
+  } else if (selfBh == 0u) {
+    let kk = elems[t * ES];
+    for (var n = 0u; n < 4u; n++) {
+      let nc = nb[n];
+      let nt2 = ty(nc);
+      let nbh = elems[nt2 * ES + 32u];
+      if (nbh == 3u && kk >= 1u && kk <= 3u) {
+        let r = atomicCompareExchangeWeak(&pstate[8u + ((temp_of(nc) / 20u) & 63u)], 0u, c);
+        if (r.exchanged) { t = 0u; T = 293u; break; }
+      } else if (nbh == 2u) {
+        let ct = (nc >> 24u) & 255u;
+        if (ct != 0u && ct != t && (rnd(&s) & 3u) == 0u) { t = ct; break; }
+      } else if (nbh == 13u && mom_of(nc) >= 14u) {
+        t = 0u;
+        T = 293u;
+        break;
+      }
     }
   }
 
@@ -397,6 +536,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   // spark on), 13..1 = recovering (refractory, so a pulse runs one way), 0 = idle. A spark moves
   // one cell per step. Sources count as permanently live; loads glow but never pass sparks on.
   var mom = mom_of(c);
+  var delayArmed = false;
+  var isDelay = false;
   // Switch: a control wire that just sparked (charge 15 lasts exactly one step) flips the latch.
   // A flipped cell carries a marker (top seed bit) for one step so the flip spreads through a
   // whole block of switch cells, one cell per step, without bouncing back.
@@ -469,11 +610,49 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let gate = elems[t * ES + 27u];
     if (gate > 0u && T < gate) { live = false; mom = 0u; }
-    let isLoad = (eflags & 8u) != 0u;
-    if (mom > 0u) {
-      if (!isLoad || (rnd(&s) & 3u) == 0u) { mom = mom - 1u; }
+    // Special circuit parts: sensors fire by themselves, WiFi listens on its channel.
+    let bh = elems[t * ES + 32u];
+    let wch = (T / 20u) & 63u;
+    if (bh == 5u) {
+      let stamp = atomicLoad(&pstate[72u + wch]);
+      if (stamp != 0u && counter[0] + 1u - stamp <= 1u) { live = true; }
+    } else if (bh == 7u) {
+      for (var n = 0u; n < 4u; n++) {
+        let tn = ty(nb[n]);
+        let kn = elems[tn * ES];
+        if (tn != 0u && kn >= 1u && kn <= 3u) { live = true; }
+      }
+    } else if (bh == 8u || bh == 9u) {
+      let p = elems[t * ES + 33u];
+      let lowSide = (p & 0x8000u) != 0u;
+      let thr = f32(p & 0x7FFFu);
+      let v = select(pr, f32(T), bh == 8u);
+      if (bh == 9u && lowSide) { if (v < -thr) { live = true; } }
+      else if (lowSide) { if (v < thr) { live = true; } }
+      else if (v > thr) { live = true; }
     }
-    if (live && (mom == 0u || (isLoad && mom < 8u))) { mom = 15u; }
+    let isLoad = (eflags & 8u) != 0u;
+    if (bh == 6u) {
+      // Delay: a spark arms it (marker bit); it waits about 48 steps, then fires once.
+      var armed = (c >> 31u) == 1u;
+      if (armed) {
+        if ((counter[0] & 3u) == 0u) { mom = max(mom, 1u) - 1u; }
+        if (mom <= 1u) { mom = 15u; armed = false; }
+      } else if (mom > 0u) {
+        mom = mom - 1u;
+      } else if (live) {
+        armed = true;
+        mom = 13u;
+      }
+      delayArmed = armed;
+      isDelay = true;
+    } else {
+      if (mom > 0u) {
+        if (!isLoad || (rnd(&s) & 3u) == 0u) { mom = mom - 1u; }
+      }
+      if (live && (mom == 0u || (isLoad && mom < 8u))) { mom = 15u; }
+    }
+    if (bh == 5u && mom >= 14u) { atomicMax(&pstate[72u + wch], counter[0] + 1u); }
     if (mom >= 14u && !isLoad) { T = min(4095u, T + elems[t * ES + 24u]); }
   } else {
     // Shock: wet or volatile matter reacts to a live wire next to it.
@@ -503,8 +682,34 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (hmin > 0u && T < hmin) { T = hmin; }
   if (hmax > 0u && T > hmax) { T = hmax; }
 
-  var seedBits = c & 0xFF000000u;
+  // Particle emitters (lasers, radioactive matter, glowing liquids...).
+  let em = elems[t * ES + 31u];
+  if (em != 0u) {
+    let powered = ((em >> 7u) & 1u) == 1u;
+    let rate = (em >> 8u) & 4095u;
+    if ((!powered || mom > 0u) && (rnd(&s) & 4095u) < rate) {
+      let dirc = (em >> 4u) & 7u;
+      var dv = vec2<f32>(0.0);
+      if (dirc == 1u) { dv = vec2<f32>(1.0, 0.0); }
+      else if (dirc == 2u) { dv = vec2<f32>(-1.0, 0.0); }
+      else if (dirc == 3u) { dv = vec2<f32>(0.0, -1.0); }
+      else if (dirc == 4u) { dv = vec2<f32>(0.0, 1.0); }
+      else {
+        let a = f32(rnd(&s) & 1023u) * 0.0061359;
+        dv = vec2<f32>(cos(a), sin(a));
+      }
+      let psp = f32((em >> 20u) & 15u) * 0.5;
+      spawn_particle(vec2<f32>(f32(x) + 0.5, f32(y) + 0.5) + dv * 1.1, dv * psp, em & 15u, (em >> 24u) & 7u, 700u);
+    }
+  }
+
+  // Colour seed byte: cloners keep their remembered element there; new cells get a fresh seed.
+  if (t != ty(c)) {
+    seedByte = select(rnd(&s) & 255u, 0u, (elems[t * ES + 30u] & 4u) != 0u);
+  }
+  var seedBits = seedByte << 24u;
   if (flipTo > 0u) { seedBits = (seedBits & 0x7F000000u) | select(0u, 0x80000000u, flipped); }
+  if (isDelay) { seedBits = (seedBits & 0x7F000000u) | select(0u, 0x80000000u, delayArmed); }
   dst[i] = seedBits | (mom << 20u) | (T << 8u) | t;
 }
 `
@@ -514,6 +719,9 @@ ${COMMON}
 @group(0) @binding(0) var<storage, read_write> cells : array<u32>;
 @group(0) @binding(1) var<storage, read> elems : array<u32>;
 @group(0) @binding(2) var<storage, read> params : array<u32>;
+@group(0) @binding(3) var<storage, read_write> walls : array<u32>;
+@group(0) @binding(4) var<storage, read_write> pstate : array<atomic<u32>>;
+${PSTATE_FNS}
 
 @compute @workgroup_size(8, 8, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -537,16 +745,36 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (!inside) { return; }
 
   let elem = params[5];
+  var s = hash(i * 2246822519u + params[13] * 3266489917u + 1u);
+
+  // Walls go into their own layer (a solid wall also clears the cell).
+  if (params[17] != 0u) {
+    walls[i] = params[17];
+    if (params[17] == 1u) { cells[i] = AMBIENT_CELL; }
+    return;
+  }
+  // Particles are spawned, not stored in the grid.
+  if (params[18] != 0u) {
+    if ((rnd(&s) & 15u) == 0u) {
+      let ang = f32(rnd(&s) & 1023u) * 0.0061359;
+      let pk = params[18];
+      let spd = select(select(1.6, 1.1, pk == 2u), 2.0, pk == 3u);
+      spawn_particle(p, vec2<f32>(cos(ang), sin(ang)) * spd, pk, 7u, 700u);
+    }
+    return;
+  }
+
   let cur = cells[i];
   if (elem != 0u && ty(cur) != 0u) { return; }
-  var s = hash(i * 2246822519u + params[13] * 3266489917u + 1u);
   if (elem != 0u && (rnd(&s) & 255u) >= params[7]) { return; }
 
   if (elem == 0u) {
     cells[i] = AMBIENT_CELL;
+    walls[i] = 0u;
   } else {
     let t0 = elems[elem * ES + 14u];
-    cells[i] = ((rnd(&s) & 255u) << 24u) | (t0 << 8u) | elem;
+    let seed = select(rnd(&s) & 255u, 0u, (elems[elem * ES + 30u] & 4u) != 0u);
+    cells[i] = (seed << 24u) | (t0 << 8u) | elem;
   }
 }
 `
@@ -558,6 +786,24 @@ ${COMMON}
 @group(0) @binding(2) var<storage, read> params : array<u32>;
 @group(0) @binding(3) var tex : texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(4) var<storage, read> air : array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> walls : array<u32>;
+@group(0) @binding(6) var<storage, read_write> plight : array<atomic<u32>>;
+
+fn wall_color(w: u32) -> vec3<f32> {
+  switch (w) {
+    case 1u: { return vec3<f32>(0.42, 0.42, 0.48); }
+    case 2u: { return vec3<f32>(0.3, 0.45, 0.85); }
+    case 3u: { return vec3<f32>(0.35, 0.8, 0.75); }
+    case 4u, 5u, 6u, 7u: { return vec3<f32>(0.3, 0.85, 0.55); }
+    case 8u: { return vec3<f32>(0.2, 0.35, 0.9); }
+    case 9u: { return vec3<f32>(0.85, 0.65, 0.25); }
+    case 10u: { return vec3<f32>(0.7, 0.8, 0.9); }
+    case 11u: { return vec3<f32>(0.25, 0.08, 0.4); }
+    case 12u: { return vec3<f32>(0.85, 0.72, 0.15); }
+    case 13u: { return vec3<f32>(0.6, 0.4, 0.9); }
+    default: { return vec3<f32>(0.2, 0.2, 0.25); }
+  }
+}
 
 // Bilinear air sample (x, y in cell units).
 fn air_at(px: f32, py: f32, W: i32, H: i32) -> vec4<f32> {
@@ -633,6 +879,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
+  // Cloners and converters show the element they remember.
+  if ((elems[t * ES + 30u] & 4u) != 0u) {
+    let ct = (c >> 24u) & 255u;
+    if (ct != 0u) { rgb = mix(rgb, unpack_rgb(elems[ct * ES + 4u]), 0.55 + 0.25 * sin(time * 2.0 + f32(x + y) * 0.5)); }
+  }
+
   // Heat tint: hot matter glows red-orange, cold matter picks up a blue cast.
   if (t != 0u) {
     let hot = clamp((T - 650.0) / 800.0, 0.0, 1.0);
@@ -701,6 +953,29 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     rgb = mix(rgb, heat_ramp(T), 0.78);
   }
 
+  // Walls (their own layer under the matter).
+  let wl = walls[u32(y * W + x)];
+  if (wl != 0u) {
+    var wc = wall_color(wl);
+    let hatch = f32((x + y) & 3) * 0.06;
+    if (wl >= 4u && wl <= 7u) {
+      let dir = select(select(vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0), wl == 6u), select(vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0), wl == 4u), wl <= 5u);
+      wc = wc * (0.45 + 0.55 * fract((f32(x) * dir.x + f32(y) * dir.y) * 0.18 - time * 1.4));
+    } else if (wl == 2u) {
+      wc = wc * (0.7 + 0.3 * sin(time * 2.0 + f32(x * 7 + y * 13)));
+    } else {
+      wc = wc * (0.8 + hatch);
+    }
+    if (t == 0u) { rgb = mix(rgb, wc, select(0.55, 0.9, wl == 1u)); } else { rgb = mix(rgb, wc, 0.18); }
+  }
+
+  // Fast particles (photons, neutrons...) were splatted into plight by the particle pass.
+  let pl = atomicLoad(&plight[u32(y * W + x)]);
+  if (pl != 0u) {
+    rgb = rgb + vec3<f32>(f32(pl & 255u), f32((pl >> 8u) & 255u), f32((pl >> 16u) & 255u)) / 255.0 * 1.3;
+    atomicStore(&plight[u32(y * W + x)], 0u);
+  }
+
   // Soft frame so the world edge reads clearly.
   let ex = min(x, W - 1 - x);
   let ey = min(y, H - 1 - y);
@@ -732,6 +1007,7 @@ ${COMMON}
 @group(0) @binding(2) var<storage, read> params : array<u32>;
 @group(0) @binding(3) var<storage, read> bodies : array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> src : array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> walls : array<u32>;
 ${BODY_FNS}
 
 @compute @workgroup_size(8, 8, 1)
@@ -746,11 +1022,20 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   var sw = vec2<f32>(0.0);
   for (var dy = 0u; dy < 4u; dy++) {
     for (var dx = 0u; dx < 4u; dx++) {
-      let c = cells[(gid.y * 4u + dy) * W + gid.x * 4u + dx];
+      let ci = (gid.y * 4u + dy) * W + gid.x * 4u + dx;
+      // Walls: solid walls and air blocks stop air; draft walls blow it.
+      let wl = walls[ci];
+      if (wl == 1u || wl == 3u) { solid += 1u; }
+      else if (wl >= 4u && wl <= 7u) {
+        sw += select(select(vec2<f32>(0.9, 0.0), vec2<f32>(-0.9, 0.0), wl == 6u), select(vec2<f32>(0.0, 0.9), vec2<f32>(0.0, -0.9), wl == 4u), wl <= 5u);
+      }
+      let c = cells[ci];
       let t = ty(c);
       if (t == 0u) { continue; }
       let k = elems[t * ES];
       if (k == 4u && (elems[t * ES + 22u] & 1u) == 0u) { solid += 1u; }
+      // Pumps only work while a spark runs through them.
+      if (elems[t * ES + 32u] == 12u && mom_of(c) < 14u) { continue; }
       sp += (f32(elems[t * ES + 17u]) - 128.0) / 127.0;
       sw += vec2<f32>(f32(elems[t * ES + 18u]) - 128.0, f32(elems[t * ES + 19u]) - 128.0) / 127.0;
       // Hot gas expands, cold contracts: sealed vessels build pressure.
@@ -980,5 +1265,295 @@ fn main(
     let n = atomicLoad(&hist[li + h * 64u]);
     if (n > 0u) { atomicAdd(&stats[li + h * 64u], n); }
   }
+}
+`
+
+// ---------------------------------------------------------------------------------------------
+// Fast particles: photons, neutrons, electrons and protons. They fly in straight lines (several
+// cells per step), interact with the cell under them, and are splatted into `plight` for the
+// renderer. Photons bend in glass (colours split in a prism), reflect off mirrors and heat what
+// they hit; neutrons split fissile matter and are slowed by liquids; electrons charge wires.
+// ---------------------------------------------------------------------------------------------
+export const PARTICLES_WGSL = /* wgsl */ `
+${COMMON}
+@group(0) @binding(0) var<storage, read_write> cells : array<u32>;
+@group(0) @binding(1) var<storage, read> elems : array<u32>;
+@group(0) @binding(2) var<storage, read> params : array<u32>;
+@group(0) @binding(3) var<storage, read> counter : array<u32>;
+@group(0) @binding(4) var<storage, read> walls : array<u32>;
+@group(0) @binding(5) var<storage, read_write> pstate : array<atomic<u32>>;
+@group(0) @binding(6) var<storage, read_write> plight : array<atomic<u32>>;
+${PSTATE_FNS}
+
+fn is_refr(c: u32) -> bool { return (elems[ty(c) * ES + 30u] & 1u) != 0u; }
+
+// Surface normal pointing out of the refractive/mirror region, from a 5x5 window.
+fn outward(cx: i32, cy: i32, W: i32, H: i32, mirror: bool) -> vec2<f32> {
+  var n = vec2<f32>(0.0);
+  for (var dy = -2; dy <= 2; dy++) {
+    for (var dx = -2; dx <= 2; dx++) {
+      let x = cx + dx;
+      let y = cy + dy;
+      if (x < 0 || y < 0 || x >= W || y >= H) { continue; }
+      let f = elems[ty(cells[u32(y * W + x)]) * ES + 30u];
+      let inside = select((f & 1u) != 0u, (f & 2u) != 0u, mirror);
+      if (inside) { n -= vec2<f32>(f32(dx), f32(dy)); }
+    }
+  }
+  return n;
+}
+
+fn colour_of(kind: u32, mask: u32) -> u32 {
+  if (kind == 1u) {
+    let r = select(70u, 255u, (mask & 1u) != 0u);
+    let g = select(70u, 255u, (mask & 2u) != 0u);
+    let b = select(70u, 255u, (mask & 4u) != 0u);
+    return r | (g << 8u) | (b << 16u);
+  }
+  if (kind == 2u) { return 140u | (200u << 8u) | (255u << 16u); }
+  if (kind == 3u) { return 255u | (230u << 8u) | (110u << 16u); }
+  return 255u | (110u << 8u) | (110u << 16u);
+}
+
+fn splat(ci: u32, col: u32, W: u32, H: u32) {
+  atomicMax(&plight[ci], col);
+  let x = ci % W;
+  let y = ci / W;
+  let dim = (col >> 2u) & 0x3F3F3Fu;
+  if (x > 0u) { atomicMax(&plight[ci - 1u], dim); }
+  if (x + 1u < W) { atomicMax(&plight[ci + 1u], dim); }
+  if (y > 0u) { atomicMax(&plight[ci - W], dim); }
+  if (y + 1u < H) { atomicMax(&plight[ci + W], dim); }
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= MAXP) { return; }
+  let o = PBASE + i * 8u;
+  let kind = atomicLoad(&pstate[o + 4u]);
+  if (kind == 0u) { return; }
+  let Wu = params[0];
+  let Hu = params[1];
+  let W = i32(Wu);
+  let H = i32(Hu);
+  var pos = vec2<f32>(bitcast<f32>(atomicLoad(&pstate[o])), bitcast<f32>(atomicLoad(&pstate[o + 1u])));
+  var v = vec2<f32>(bitcast<f32>(atomicLoad(&pstate[o + 2u])), bitcast<f32>(atomicLoad(&pstate[o + 3u])));
+  let life = atomicLoad(&pstate[o + 5u]);
+  var data = atomicLoad(&pstate[o + 6u]);
+  var s = hash(i * 7919u + counter[0] * 104729u + 13u);
+  var alive = life > 0u;
+  var inGlass = false;
+  if (alive) {
+    let sx = i32(floor(pos.x));
+    let sy = i32(floor(pos.y));
+    if (sx >= 0 && sy >= 0 && sx < W && sy < H) { inGlass = is_refr(cells[u32(sy * W + sx)]); }
+  }
+
+  let steps = u32(clamp(ceil(length(v)), 1.0, 8.0));
+  for (var k = 0u; k < steps && alive; k++) {
+    let old = pos;
+    pos = pos + v / f32(steps);
+    let cx = i32(floor(pos.x));
+    let cy = i32(floor(pos.y));
+    if (cx < 0 || cy < 0 || cx >= W || cy >= H) { alive = false; break; }
+    let ci = u32(cy * W + cx);
+    let c = cells[ci];
+    let t = ty(c);
+    let wl = walls[ci];
+    if (wl == 1u || wl == 14u) { alive = false; break; }
+    splat(ci, colour_of(kind, data), Wu, Hu);
+    if (t == 0u) {
+      inGlass = false;
+      continue;
+    }
+    let xf = elems[t * ES + 30u];
+    let bh = elems[t * ES + 32u];
+    let kt = elems[t * ES];
+    let sp = length(v);
+    if ((xf & 16u) != 0u) { alive = false; break; }
+    if (bh == 14u) { v = v * 1.15; if (length(v) > 3.5) { v = normalize(v) * 3.5; } }
+    if (bh == 15u) { v = v * 0.82; if (length(v) < 0.15) { alive = false; break; } }
+    if (bh == 10u && kind == 1u) { cells[ci] = with_mom(c, 15u); }
+
+    // Neutron / proton: fission and fusion.
+    let fis = elems[t * ES + 34u];
+    if (fis != 0u && (kind == 2u || (kind == 4u && (rnd(&s) & 1u) == 0u))) {
+      let fast = f32(fis & 255u) / 255.0;
+      let slow = f32((fis >> 8u) & 255u) / 255.0;
+      let pf = select(fast, slow, sp < 0.6 && kind == 2u);
+      if (f32(rnd(&s) & 1023u) / 1024.0 < pf) {
+        let nOut = (fis >> 16u) & 15u;
+        let heat = ((fis >> 20u) & 15u) * 150u;
+        let to = (fis >> 24u) & 255u;
+        for (var n = 0u; n < nOut; n++) {
+          let a = f32(rnd(&s) & 1023u) * 0.0061359;
+          spawn_particle(pos, vec2<f32>(cos(a), sin(a)) * 1.3, 2u, 0u, 500u);
+        }
+        var nc = with_temp(c, temp_of(c) + heat);
+        if (to != 0u) { nc = (nc & 0xFFFFFF00u) | to; }
+        cells[ci] = nc;
+        alive = false;
+        break;
+      }
+    }
+
+    if (kind == 1u) {
+      // Photons.
+      let fm = (xf >> 8u) & 7u;
+      if (fm != 0u) {
+        data = data & fm;
+        if (data == 0u) { alive = false; break; }
+        continue;
+      }
+      if ((xf & 1u) != 0u) {
+        // Glass: refraction at the boundary; a white photon splits into its colours.
+        if (!inGlass) {
+          var mask = data & 7u;
+          let low = mask & (~mask + 1u);
+          if (mask != low) {
+            let rest = mask & ~low;
+            for (var q = 0u; q < 3u; q++) {
+              let bit = 1u << q;
+              if ((rest & bit) != 0u) { spawn_particle(old, v, 1u, bit, life); }
+            }
+            data = low;
+            mask = low;
+          }
+          let ior = select(select(1.6, 1.53, mask == 2u), 1.47, mask == 1u);
+          let out = outward(cx, cy, W, H, false);
+          if (dot(out, out) > 0.01) {
+            let n = normalize(out);
+            let r = refract(normalize(v), n, 1.0 / ior);
+            if (dot(r, r) > 0.0001) { v = r * sp; }
+          }
+          inGlass = true;
+        }
+        continue;
+      }
+      if ((xf & 2u) != 0u) {
+        let out = outward(cx, cy, W, H, true);
+        pos = old;
+        if (dot(out, out) > 0.01) { v = reflect(v, normalize(out)); } else { v = -v; }
+        continue;
+      }
+      inGlass = false;
+      if (kt == 4u) {
+        cells[ci] = with_temp(c, temp_of(c) + 25u);
+        alive = false;
+        break;
+      }
+      let pabs = select(select(4u, 70u, kt == 2u), 3u, kt == 3u);
+      if ((rnd(&s) & 255u) < pabs) {
+        cells[ci] = with_temp(c, temp_of(c) + 6u);
+        alive = false;
+        break;
+      }
+    } else if (kind == 2u) {
+      // Neutrons: liquids slow them down (moderators); solids sometimes swallow them.
+      if (kt == 2u) {
+        v = v * 0.9;
+        if (length(v) < 0.3) { v = normalize(v + vec2<f32>(0.0001, 0.0)) * 0.3; }
+      }
+      let nabs = select(select(1u, 20u, kt == 4u), 6u, kt == 1u);
+      if ((rnd(&s) & 255u) < nabs) {
+        cells[ci] = with_temp(c, temp_of(c) + 2u);
+        alive = false;
+        break;
+      }
+    } else if (kind == 3u) {
+      // Electrons charge conductors and heat everything else.
+      let ef = elems[t * ES + 22u];
+      if ((ef & 2u) != 0u && (ef & 8u) == 0u) { cells[ci] = with_mom(c, 15u); alive = false; break; }
+      if (kt != 3u) {
+        cells[ci] = with_temp(c, temp_of(c) + 8u);
+        alive = false;
+        break;
+      }
+    } else {
+      // Protons.
+      if (kt != 3u) {
+        cells[ci] = with_temp(c, temp_of(c) + 30u);
+        alive = false;
+        break;
+      }
+    }
+  }
+
+  if (alive) {
+    atomicStore(&pstate[o], bitcast<u32>(pos.x));
+    atomicStore(&pstate[o + 1u], bitcast<u32>(pos.y));
+    atomicStore(&pstate[o + 2u], bitcast<u32>(v.x));
+    atomicStore(&pstate[o + 3u], bitcast<u32>(v.y));
+    atomicStore(&pstate[o + 5u], life - 1u);
+    atomicStore(&pstate[o + 6u], data);
+  } else {
+    atomicStore(&pstate[o + 4u], 0u);
+  }
+}
+`
+
+// ---------------------------------------------------------------------------------------------
+// Newtonian gravity: coarse mass per 16x16 cells, then the pull of all that mass on every air
+// cell (direct summation, 48x27 sources). Only dispatched in the Newtonian gravity mode.
+// ---------------------------------------------------------------------------------------------
+export const NGMASS_WGSL = /* wgsl */ `
+${COMMON}
+@group(0) @binding(0) var<storage, read> cells : array<u32>;
+@group(0) @binding(1) var<storage, read> elems : array<u32>;
+@group(0) @binding(2) var<storage, read> params : array<u32>;
+@group(0) @binding(3) var<storage, read_write> mass : array<f32>;
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let W = params[0];
+  let H = params[1];
+  let BW = W / 16u;
+  let BH = H / 16u;
+  if (gid.x >= BW || gid.y >= BH) { return; }
+  var m = 0.0;
+  for (var dy = 0u; dy < 16u; dy++) {
+    for (var dx = 0u; dx < 16u; dx++) {
+      let c = cells[(gid.y * 16u + dy) * W + gid.x * 16u + dx];
+      let t = ty(c);
+      if (t == 0u) { continue; }
+      let ms = i32(elems[t * ES + 35u]) - 128;
+      if (ms != 0) { m += f32(ms) * 8.0; }
+      else { m += max(0.0, f32(i32(elems[t * ES + 1u]) - 128)); }
+    }
+  }
+  mass[gid.y * BW + gid.x] = m / 16.0;
+}
+`
+
+export const NGFIELD_WGSL = /* wgsl */ `
+@group(0) @binding(0) var<storage, read> mass : array<f32>;
+@group(0) @binding(1) var<storage, read> params : array<u32>;
+@group(0) @binding(2) var<storage, read_write> ngf : array<vec2<f32>>;
+
+const KN: f32 = 0.02;
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let W = params[0];
+  let H = params[1];
+  let AW = W / 4u;
+  let AH = H / 4u;
+  if (gid.x >= AW || gid.y >= AH) { return; }
+  let BW = W / 16u;
+  let BH = H / 16u;
+  // Positions in coarse units (1 unit = 16 cells).
+  let p = vec2<f32>(f32(gid.x * 4u + 2u), f32(gid.y * 4u + 2u)) / 16.0;
+  var f = vec2<f32>(0.0);
+  for (var by = 0u; by < BH; by++) {
+    for (var bx = 0u; bx < BW; bx++) {
+      let m = mass[by * BW + bx];
+      if (m == 0.0) { continue; }
+      let d = vec2<f32>(f32(bx) + 0.5, f32(by) + 0.5) - p;
+      let r2 = dot(d, d) + 0.6;
+      f += d * (m / (r2 * sqrt(r2)));
+    }
+  }
+  ngf[gid.y * AW + gid.x] = f * KN;
 }
 `

@@ -1,7 +1,7 @@
 import { ELEMENTS } from './elements.ts'
 
 /** Words per element in the GPU element table. Keep in sync with the WGSL (`ES`). */
-export const ELEMENT_STRIDE = 30
+export const ELEMENT_STRIDE = 36
 export const AMBIENT_K = 293
 export const MAX_K = 4095
 
@@ -48,7 +48,39 @@ export const F = {
   flipTo: 28,
   /** Air next to this element turns into it with this chance (0..255) per step. */
   grow: 29,
+  /** Extension flags: bit 0 refracts light, 1 mirror, 2 ctype holder, 3 powered only, 4 absorbs particles, bits 8-10 photon filter mask. */
+  xflags: 30,
+  /** Emission: kind (bits 0-3), direction (4-6), powered (7), rate/4096 (8-19), speed x2 (20-23), colour mask (24-26). */
+  emit: 31,
+  /** Special behaviour id (see BEHAVE). */
+  behave: 32,
+  /** Sensor threshold. */
+  param: 33,
+  /** Neutron response: fast chance (0-7), slow chance (8-15), neutrons (16-19), heat x150 K (20-23), product element (24-31). */
+  fission: 34,
+  /** Gravity source mass, signed byte (128 = none). */
+  mass: 35,
 } as const
+
+export const BEHAVE = {
+  clone: 1,
+  convert: 2,
+  'portal-in': 3,
+  'portal-out': 4,
+  wifi: 5,
+  delay: 6,
+  detect: 7,
+  'temp-sense': 8,
+  'pressure-sense': 9,
+  'light-sense': 10,
+  tesla: 11,
+  pump: 12,
+  'power-void': 13,
+  accel: 14,
+  decel: 15,
+} as const
+
+export const PARTICLE_ID = { photon: 1, neutron: 2, electron: 3, proton: 4 } as const
 
 const KIND_ID = { powder: 1, liquid: 2, gas: 3, solid: 4 } as const
 
@@ -61,6 +93,17 @@ const SIM_ID = new Map(SIM_ELEMENTS.map((e, i) => [e.id, i + 1]))
 export function simIdOf(elementId: string): number | undefined {
   if (elementId === 'eraser' || elementId === 'air') return 0
   return SIM_ID.get(elementId)
+}
+
+/** Wall type of a wall element (see `walls` in the paint shader), or 0. */
+export function wallIdOf(elementId: string): number {
+  return ELEMENTS.find((e) => e.id === elementId)?.wall ?? 0
+}
+
+/** Particle kind (1 photon .. 4 proton) a particle element spawns, or 0. */
+export function particleIdOf(elementId: string): number {
+  const k = ELEMENTS.find((e) => e.id === elementId)?.particle
+  return k ? PARTICLE_ID[k] : 0
 }
 
 function resolve(target: string): number {
@@ -96,6 +139,7 @@ export function buildElementTable(): Uint32Array {
   t[F.pressure] = 128
   t[F.windX] = 128
   t[F.windY] = 128
+  t[F.mass] = 128
 
   SIM_ELEMENTS.forEach((e, i) => {
     const s = e.sim!
@@ -146,11 +190,72 @@ export function buildElementTable(): Uint32Array {
     t[o + F.gateK] = s.gate ?? 0
     if (s.flip) t[o + F.flipTo] = resolve(s.flip)
     t[o + F.grow] = byte(s.grow ?? 0)
+    t[o + F.xflags] =
+      (s.refract ? 1 : 0) |
+      (s.mirror ? 2 : 0) |
+      (s.ctype ? 4 : 0) |
+      (s.powered ? 8 : 0) |
+      (s.absorbs ? 16 : 0) |
+      ((s.filter ?? 0) << 8)
+    if (s.emit) {
+      const dirs = ['random', 'right', 'left', 'up', 'down']
+      t[o + F.emit] =
+        (PARTICLE_ID[s.emit.kind] |
+          (dirs.indexOf(s.emit.dir ?? 'random') << 4) |
+          ((s.emit.powered ? 1 : 0) << 7) |
+          (Math.min(4095, Math.round(s.emit.rate * 4096)) << 8) |
+          (Math.min(15, Math.round((s.emit.speed ?? 1) * 2)) << 20) |
+          ((s.emit.color ?? 7) << 24)) >>>
+        0
+    }
+    t[o + F.behave] = s.behave ? BEHAVE[s.behave] : 0
+    // A tesla coil's parameter is the lightning element it throws.
+    t[o + F.param] = s.behave === 'tesla' ? resolve('bolt') : (s.param ?? 0)
+    if (s.fission) {
+      t[o + F.fission] =
+        (byte(s.fission.fast) |
+          (byte(s.fission.slow) << 8) |
+          (Math.min(15, s.fission.neutrons) << 16) |
+          (Math.min(15, Math.round(s.fission.heat / 150)) << 20) |
+          ((s.fission.to ? resolve(s.fission.to) : 0) << 24)) >>>
+        0
+    }
+    t[o + F.mass] = Math.round(Math.min(120, Math.max(-120, s.mass ?? 0))) + 128
     // Light things (gases) are shoved around easily, heavy things barely at all.
     t[o + F.windK] =
       s.kind === 'solid' ? 0 : byte(Math.min(1, 1.6 / (1 + Math.max(0, s.density) / 3)))
   })
   return t
+}
+
+/**
+ * The GPU's single read-only table: element records first, then the rule table, so shaders stay
+ * inside the 8 storage buffers per stage WebGPU guarantees. Returns the word offset of the rules.
+ */
+export function buildGpuTable(rules: Rule[] = buildRules()): {
+  table: Uint32Array
+  ruleBase: number
+  wildGroup: number
+} {
+  const el = buildElementTable()
+  const n = SIM_ELEMENTS.length + 1
+  // Group the rules by the element they apply to (stable, so first-match order is kept inside a
+  // group); rules with a wildcard subject form one extra group that every cell also scans.
+  const key = (r: Rule) => (r.a === '*' || r.a === '+' ? n : resolve(r.a))
+  const sorted = rules
+    .map((r, i) => ({ r, i, k: key(r) }))
+    .toSorted((x, y) => x.k - y.k || x.i - y.i)
+  const ru = buildRuleTable(sorted.map((x) => x.r))
+  const index = new Uint32Array((n + 1) * 2)
+  sorted.forEach((x, i) => {
+    if (index[x.k * 2 + 1] === 0) index[x.k * 2] = i
+    index[x.k * 2 + 1]++
+  })
+  const table = new Uint32Array(el.length + ru.length + index.length)
+  table.set(el, 0)
+  table.set(ru, el.length)
+  table.set(index, el.length + ru.length)
+  return { table, ruleBase: el.length, wildGroup: n }
 }
 
 export interface Rule {
@@ -176,7 +281,22 @@ export const RULE_STRIDE = 8
 const penc = (v: number | undefined) =>
   v === undefined ? 0 : Math.round(Math.min(127, Math.max(-127, v))) + 128
 
-const DISSOLVABLE = ['stone', 'wood', 'sand', 'gravel', 'salt', 'ice', 'moss', 'ash', 'frost']
+const DISSOLVABLE = [
+  'stone',
+  'wood',
+  'sand',
+  'gravel',
+  'salt',
+  'ice',
+  'moss',
+  'ash',
+  'frost',
+  'sawdust',
+  'dust',
+  'wax',
+  'gunpowder',
+  'quartzdust',
+]
 
 /** Pairwise reactions that heat and density alone don't cover. */
 export function buildRules(): Rule[] {
@@ -203,6 +323,16 @@ export function buildRules(): Rule[] {
     gel: 0.04,
     fuse: 0.5,
     coal: 0.03,
+    gunpowder: 0.5,
+    sawdust: 0.12,
+    dust: 0.1,
+    fusepowder: 0.25,
+    diesel: 0.12,
+    naturalgas: 0.6,
+    oxygen: 0.5,
+    moltenwax: 0.05,
+    wax: 0.02,
+    firework: 0.4,
   }
   const igniter: Record<string, number> = {
     fire: 1,
@@ -211,6 +341,7 @@ export function buildRules(): Rule[] {
     spark: 0.5,
     bolt: 0.9,
     blast: 0.8,
+    plasma: 1,
   }
   for (const [f, pf] of Object.entries(fuel)) {
     for (const [i, pi] of Object.entries(igniter)) {
@@ -221,7 +352,7 @@ export function buildRules(): Rule[] {
   rules.push({ a: 'lava', b: 'water', to: 'obsidian', p: 0.35 })
   rules.push({ a: 'lava', b: 'saltwater', to: 'obsidian', p: 0.35 })
   // Explosives detonate on contact with flame, embers, lava, sparks, or a neighbouring blast.
-  for (const x of ['boomdust', 'nitrogel']) {
+  for (const x of ['boomdust', 'nitrogel', 'tnt', 'plastic']) {
     rules.push({ a: x, b: 'bolt', to: 'blast', p: 1 })
     for (const [i, pi] of Object.entries({
       fire: 0.6,
@@ -259,6 +390,7 @@ export function buildRules(): Rule[] {
   // Void erases anything that touches it.
   rules.push({ a: '*', b: 'void', to: 'air', p: 1 })
   environmentRules(rules)
+  tptRules(rules)
   return rules
 }
 
@@ -270,9 +402,32 @@ export function buildRules(): Rule[] {
 function environmentRules(rules: Rule[]): void {
   const add = (r: Rule) => rules.push(r)
   // Acid corrodes metals and masonry (faster when warm), bubbling off hydrogen and warming up.
-  for (const m of ['steel', 'wire', 'rust', 'brick', 'concrete', 'clay', 'cement', 'coal', 'thermite']) {
-    add({ a: m, b: 'acid', to: m === 'steel' || m === 'wire' ? 'hydrogen' : 'air', p: 0.05, heat: 15 })
-    add({ a: m, b: 'acid', to: m === 'steel' || m === 'wire' ? 'hydrogen' : 'air', p: 0.12, minT: 340, heat: 15 })
+  for (const m of [
+    'steel',
+    'wire',
+    'rust',
+    'brick',
+    'concrete',
+    'clay',
+    'cement',
+    'coal',
+    'thermite',
+  ]) {
+    add({
+      a: m,
+      b: 'acid',
+      to: m === 'steel' || m === 'wire' ? 'hydrogen' : 'air',
+      p: 0.05,
+      heat: 15,
+    })
+    add({
+      a: m,
+      b: 'acid',
+      to: m === 'steel' || m === 'wire' ? 'hydrogen' : 'air',
+      p: 0.12,
+      minT: 340,
+      heat: 15,
+    })
     add({ a: 'acid', b: m, to: 'air', p: 0.04 })
   }
   // Acid is diluted by water.
@@ -304,12 +459,52 @@ function environmentRules(rules: Rule[]): void {
   add({ a: 'sand', b: 'lava', to: 'glass', p: 0.02 })
 }
 
+/** Interactions for the extended element set: cryogenics, oxygen, lithium, nuclear, black holes. */
+function tptRules(rules: Rule[]): void {
+  const add = (r: Rule) => rules.push(r)
+  // Caustic gas eats the same things acid does, more slowly.
+  for (const d of DISSOLVABLE) add({ a: d, b: 'caustic', to: 'air', p: 0.05 })
+  // Lithium and water: hydrogen, heat, and a lot of fizz.
+  add({ a: 'lithium', b: 'water', to: 'hydrogen', p: 0.4, heat: 100 })
+  add({ a: 'lithium', b: 'saltwater', to: 'hydrogen', p: 0.4, heat: 100 })
+  add({ a: 'water', b: 'lithium', to: 'air', p: 0.15 })
+  // Flames in pure oxygen flare up; oxygen and hydrogen make water in a flame.
+  add({ a: 'oxygen', b: 'fire', to: 'fire', p: 0.7, heat: 60 })
+  add({ a: 'hydrogen', b: 'oxygen', to: 'water', p: 0.02, heat: 40 })
+  // Freezing agents.
+  add({ a: 'water', b: 'freezewater', to: 'ice', p: 0.15, heat: -20 })
+  add({ a: 'freezewater', b: 'water', to: 'ice', p: 0.05 })
+  add({ a: 'water', b: 'frzpowder', to: 'ice', p: 0.2, heat: -20 })
+  add({ a: 'frzpowder', b: 'water', to: 'ice', p: 0.1 })
+  add({ a: 'water', b: 'coldflame', to: 'ice', p: 0.3 })
+  add({ a: 'water', b: 'liqnitrogen', to: 'ice', p: 0.4 })
+  add({ a: 'fire', b: 'coldflame', to: 'smoke', p: 0.4 })
+  // Distilled water takes salt; soda water bubbles CO2 into the air above it.
+  add({ a: 'distilled', b: 'salt', to: 'saltwater', p: 0.1 })
+  add({ a: 'salt', b: 'distilled', to: 'air', p: 0.1 })
+  add({ a: 'air', b: 'sodawater', to: 'co2', p: 0.003 })
+  // Iron rusts faster than steel; sponges soak up water.
+  add({ a: 'iron', b: 'water', to: 'rust', p: 0.012 })
+  add({ a: 'iron', b: 'saltwater', to: 'rust', p: 0.04 })
+  add({ a: 'sponge', b: 'water', to: 'wetsponge', p: 0.15 })
+  add({ a: 'water', b: 'sponge', to: 'air', p: 0.15 })
+  // Mud dries, wax burns slowly, cold flame freezes metal edges: handled by heat. Antimatter
+  // annihilates everything, a black hole erases everything.
+  add({ a: '+', b: 'antimatter', to: 'air', p: 0.9 })
+  add({ a: 'antimatter', b: '+', to: 'air', p: 0.6 })
+  add({ a: '+', b: 'blackhole', to: 'air', p: 0.7 })
+  // Gunpowder and firework burn into flame and sparks; powder-on-powder fuses.
+  add({ a: 'quartzdust', b: 'lava', to: 'glass', p: 0.05 })
+  add({ a: 'silicon', b: 'lava', to: 'glass', p: 0.02 })
+}
+
 export function buildRuleTable(rules: Rule[] = buildRules()): Uint32Array {
   const t = new Uint32Array(Math.max(1, rules.length) * RULE_STRIDE)
   rules.forEach((r, i) => {
     const o = i * RULE_STRIDE
-    t[o] = r.a === '*' ? 255 : resolve(r.a)
-    t[o + 1] = r.b === '*' ? 255 : resolve(r.b)
+    // '*' matches anything (255), '+' any matter (254).
+    t[o] = r.a === '*' ? 255 : r.a === '+' ? 254 : resolve(r.a)
+    t[o + 1] = r.b === '*' ? 255 : r.b === '+' ? 254 : resolve(r.b)
     t[o + 2] = resolve(r.to)
     t[o + 3] = Math.round(Math.min(1, r.p) * 255)
     t[o + 4] = r.minT ?? 0

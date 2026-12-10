@@ -1,3 +1,5 @@
+import { TPT_ELEMENTS, WALL_ELEMENTS } from './elements-tpt.ts'
+
 /**
  * Element catalogue: UI data plus the physical properties the GPU simulation uses.
  * Temperatures are in Kelvin. Densities are signed and relative to air (0): positive sinks,
@@ -13,6 +15,7 @@ export type CategoryId =
   | 'circuit'
   | 'force'
   | 'rigid'
+  | 'wall'
   | 'tool'
 export type SimKind = 'powder' | 'liquid' | 'gas' | 'solid'
 
@@ -70,7 +73,57 @@ export interface SimProps {
   flip?: string
   /** Air next to this element turns into it with this chance per step, biased downwards (lightning). */
   grow?: number
+  /** Photons bend when they enter or leave this element (glass, prisms). */
+  refract?: boolean
+  /** Photons bounce off this element. */
+  mirror?: boolean
+  /** Stores an element id (its "ctype") in the colour-seed byte; see `behave`. */
+  ctype?: boolean
+  /** Photon colour filter: only the colours in this mask pass (1 red, 2 green, 4 blue). */
+  filter?: number
+  /** Emits particles. `powered` emitters only fire while a spark runs through them. */
+  emit?: {
+    kind: ParticleKind
+    /** Chance per step (0..1). */
+    rate: number
+    dir?: 'random' | 'right' | 'left' | 'up' | 'down'
+    powered?: boolean
+    /** Cells per step (default 1). */
+    speed?: number
+    /** Photon colour mask (1 red, 2 green, 4 blue; default white). */
+    color?: number
+  }
+  /** Special behaviour (clone, portal, sensor...). */
+  behave?: Behave
+  /** Only acts while a spark runs through it (powered clone, converter...). */
+  powered?: boolean
+  /** Sensor threshold (K or pressure) or other per-behaviour number. */
+  param?: number
+  /** Gravity source strength for Newtonian gravity (signed; 0 = from density). */
+  mass?: number
+  /** What a neutron does here: chance for fast and slow neutrons, neutrons released, heat. */
+  fission?: { fast: number; slow: number; neutrons: number; heat: number; to?: string }
+  /** Particles that touch this element are absorbed. */
+  absorbs?: boolean
 }
+
+export type ParticleKind = 'photon' | 'neutron' | 'electron' | 'proton'
+export type Behave =
+  | 'clone'
+  | 'convert'
+  | 'portal-in'
+  | 'portal-out'
+  | 'wifi'
+  | 'delay'
+  | 'detect'
+  | 'temp-sense'
+  | 'pressure-sense'
+  | 'light-sense'
+  | 'tesla'
+  | 'pump'
+  | 'power-void'
+  | 'accel'
+  | 'decel'
 
 export interface ElementDef {
   id: string
@@ -83,6 +136,10 @@ export interface ElementDef {
   sim?: SimProps
   /** Not listed in the dock (still searchable by id): the second state of a switch. */
   hidden?: boolean
+  /** A wall type (see `walls.ts`): painted into the wall layer, not the cell grid. */
+  wall?: number
+  /** Painting spawns fast particles of this kind. */
+  particle?: ParticleKind
 }
 
 export const CATEGORIES: readonly Category[] = [
@@ -94,10 +151,11 @@ export const CATEGORIES: readonly Category[] = [
   { id: 'circuit', name: 'Circuits' },
   { id: 'force', name: 'Forces' },
   { id: 'rigid', name: 'Rigid' },
+  { id: 'wall', name: 'Walls' },
   { id: 'tool', name: 'Tools' },
 ]
 
-export const ELEMENTS: readonly ElementDef[] = [
+const BASE_ELEMENTS: readonly ElementDef[] = [
   // --- powders ---
   {
     id: 'sand',
@@ -431,6 +489,7 @@ export const ELEMENTS: readonly ElementDef[] = [
       hot: [2200, 'lava'],
       glow: 0.05,
       fill: 1,
+      refract: true,
       burst: [26, 'shards'],
     },
   },
@@ -449,6 +508,7 @@ export const ELEMENTS: readonly ElementDef[] = [
       temp: 255,
       hot: [274, 'water'],
       glow: 0.1,
+      refract: true,
       fill: 1,
       burst: [20, 'frost'],
     },
@@ -732,6 +792,7 @@ export const ELEMENTS: readonly ElementDef[] = [
       conduct: 0.3,
       temp: 293,
       electric: 'load',
+      emit: { kind: 'photon', rate: 0.06, powered: true, speed: 1.2 },
       hot: [1400, 'glass'],
       fill: 1,
     },
@@ -1305,6 +1366,8 @@ export const ELEMENTS: readonly ElementDef[] = [
       temp: 293,
       hold: { min: 520 },
       glow: 0.35,
+      emit: { kind: 'neutron', rate: 0.0008, speed: 1 },
+      fission: { fast: 0.04, slow: 0.3, neutrons: 2, heat: 450, to: 'ash' },
       fill: 0.5,
     },
   },
@@ -1395,6 +1458,14 @@ export const ELEMENTS: readonly ElementDef[] = [
     color: '#ff4d6d',
     blurb: 'Removes everything.',
   },
+]
+
+/** Sim elements first (ids stay stable), then walls and particles, then tools. */
+export const ELEMENTS: readonly ElementDef[] = [
+  ...BASE_ELEMENTS.filter((x) => x.sim),
+  ...TPT_ELEMENTS,
+  ...WALL_ELEMENTS,
+  ...BASE_ELEMENTS.filter((x) => !x.sim),
 ]
 
 const BY_ID = new Map(ELEMENTS.map((e) => [e.id, e]))

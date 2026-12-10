@@ -58,7 +58,9 @@ function fallDir(pos: Vector3): Vector3 {
 }
 
 /** Switches gravity for the rigid bodies, matching the grid's mode. */
-export function setGravityMode(scene: Scene, mode: number): void {
+export function setGravityMode(scene: Scene, simMode: number): void {
+  // Newtonian mode (6) pulls matter in the grid; bodies just fall down.
+  const mode = simMode === 6 ? 0 : simMode
   gravityMode = mode
   const engine = scene.getPhysicsEngine()
   if (!engine) return

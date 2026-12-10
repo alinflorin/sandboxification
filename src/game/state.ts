@@ -25,7 +25,7 @@ export interface GameState {
   /** Debug view: 0 off, 1 pressure, 2 wind, 3 temperature. */
   overlay: 0 | 1 | 2 | 3
   /** 0 down, 1 up, 2 left, 3 right, 4 toward the centre, 5 away from it. */
-  gravity: 0 | 1 | 2 | 3 | 4 | 5
+  gravity: 0 | 1 | 2 | 3 | 4 | 5 | 6
 }
 
 export const initialGameState: GameState = {
@@ -81,9 +81,17 @@ export function cycleOverlay(): void {
   game.set({ overlay: next })
 }
 
-export const GRAVITY_NAMES = ['Down', 'Up', 'Left', 'Right', 'Inward', 'Outward'] as const
+export const GRAVITY_NAMES = [
+  'Down',
+  'Up',
+  'Left',
+  'Right',
+  'Inward',
+  'Outward',
+  'Newtonian',
+] as const
 
 export function cycleGravity(): void {
-  const next = ((game.get().gravity + 1) % 6) as GameState['gravity']
+  const next = ((game.get().gravity + 1) % 7) as GameState['gravity']
   game.set({ gravity: next })
 }

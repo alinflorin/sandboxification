@@ -17,6 +17,7 @@ export function initPersistence(s: Simulation, sc: Scene): void {
 async function snapshot(name: string): Promise<Uint8Array> {
   if (!sim) throw new Error('The game is still loading.')
   const cells = await sim.readCells()
+  const walls = await sim.readWalls()
   const data: SaveData = {
     header: {
       w: sim.width,
@@ -25,8 +26,10 @@ async function snapshot(name: string): Promise<Uint8Array> {
       boxes: snapshotBoxes(),
       created: Date.now(),
       name,
+      hasWalls: true,
     },
     cells,
+    walls,
   }
   return encodeSave(data)
 }
@@ -49,12 +52,13 @@ export async function saveToSlot(name: string): Promise<void> {
 export async function loadBytes(bytes: Uint8Array, label: string): Promise<void> {
   try {
     if (!sim || !scene) throw new Error('The game is still loading.')
-    const { header, cells } = await decodeSave(bytes)
+    const { header, cells, walls } = await decodeSave(bytes)
     if (header.w !== sim.width || header.h !== sim.height) {
       throw new Error('This save was made with a different world size.')
     }
     remapCells(cells, header.palette)
     sim.writeCells(cells)
+    sim.writeWalls(walls)
     restoreBoxes(scene, header.boxes)
     audio.chime('load')
     toast(`Loaded “${label}”.`, { kind: 'success' })
