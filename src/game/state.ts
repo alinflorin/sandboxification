@@ -22,6 +22,10 @@ export interface GameState {
   stepToken: number
   /** Incremented to request clearing the world. */
   clearToken: number
+  /** Debug view: 0 off, 1 pressure, 2 wind, 3 temperature. */
+  overlay: 0 | 1 | 2 | 3
+  /** 0 down, 1 up, 2 left, 3 right, 4 toward the centre, 5 away from it. */
+  gravity: 0 | 1 | 2 | 3 | 4 | 5
 }
 
 export const initialGameState: GameState = {
@@ -34,6 +38,8 @@ export const initialGameState: GameState = {
   element: 'sand',
   stepToken: 0,
   clearToken: 0,
+  overlay: 0,
+  gravity: 0,
 }
 
 export const game = createStore<GameState>({ ...initialGameState })
@@ -66,4 +72,18 @@ export function stepOnce(): void {
 
 export function clearWorld(): void {
   game.set({ clearToken: game.get().clearToken + 1 })
+}
+
+export const OVERLAY_NAMES = ['Off', 'Pressure', 'Wind', 'Temperature'] as const
+
+export function cycleOverlay(): void {
+  const next = ((game.get().overlay + 1) % 4) as GameState['overlay']
+  game.set({ overlay: next })
+}
+
+export const GRAVITY_NAMES = ['Down', 'Up', 'Left', 'Right', 'Inward', 'Outward'] as const
+
+export function cycleGravity(): void {
+  const next = ((game.get().gravity + 1) % 6) as GameState['gravity']
+  game.set({ gravity: next })
 }

@@ -3,7 +3,7 @@ import { h } from './dom.ts'
 
 let open = false
 
-function toggle(label: string, key: 'showFps' | 'showBrushCursor') {
+function toggle(label: string, key: 'showFps' | 'showBrushCursor' | 'sound') {
   const input = h('input', { type: 'checkbox' })
   input.checked = settings.get()[key]
   input.addEventListener('change', () => settings.set({ [key]: input.checked }))
@@ -28,8 +28,14 @@ export function openSettings(): void {
     scaleValue.textContent = `${Math.round(Number(scale.value) * 100)}%`
   })
 
+  const vol = h('input', { type: 'range', min: 0, max: 1, step: 0.05 })
+  vol.value = String(settings.get().volume)
+  vol.addEventListener('input', () => settings.set({ volume: Number(vol.value) }))
+
   dialog.append(
     h('h2', {}, 'Settings'),
+    toggle('Sound', 'sound'),
+    h('label', { class: 'row' }, h('span', {}, 'Volume'), vol),
     toggle('Show FPS', 'showFps'),
     toggle('Show brush outline', 'showBrushCursor'),
     h('label', { class: 'row' }, h('span', {}, 'Interface size'), scale, scaleValue),

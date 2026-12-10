@@ -5,9 +5,18 @@ export interface Settings {
   showBrushCursor: boolean
   /** UI scale multiplier. */
   uiScale: number
+  sound: boolean
+  /** Master volume 0..1. */
+  volume: number
 }
 
-export const defaultSettings: Settings = { showFps: false, showBrushCursor: true, uiScale: 1 }
+export const defaultSettings: Settings = {
+  showFps: false,
+  showBrushCursor: true,
+  uiScale: 1,
+  sound: true,
+  volume: 0.6,
+}
 export const UI_SCALE_RANGE = { min: 0.8, max: 1.5 } as const
 
 const KEY = 'sandboxification:settings:v1'
@@ -29,6 +38,11 @@ export function parseSettings(raw: string | null): Settings {
     showBrushCursor:
       typeof d.showBrushCursor === 'boolean' ? d.showBrushCursor : defaultSettings.showBrushCursor,
     uiScale: Math.min(UI_SCALE_RANGE.max, Math.max(UI_SCALE_RANGE.min, scale)),
+    sound: typeof d.sound === 'boolean' ? d.sound : defaultSettings.sound,
+    volume:
+      typeof d.volume === 'number' && Number.isFinite(d.volume)
+        ? Math.min(1, Math.max(0, d.volume))
+        : defaultSettings.volume,
   }
 }
 

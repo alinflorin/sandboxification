@@ -11,6 +11,8 @@ import {
   simIdOf,
 } from './tables.ts'
 
+const off = (id: string) => simIdOf(id)! * ELEMENT_STRIDE
+
 describe('GPU tables', () => {
   const t = buildElementTable()
   const d = (id: string) => t[simIdOf(id)! * ELEMENT_STRIDE + F.density]!
@@ -23,6 +25,7 @@ describe('GPU tables', () => {
   it('maps tools correctly', () => {
     expect(simIdOf('eraser')).toBe(0)
     expect(simIdOf('box')).toBeUndefined()
+    expect(simIdOf('ironbox')).toBeUndefined()
     expect(simIdOf('sand')).toBe(1)
   })
 
@@ -52,5 +55,31 @@ describe('GPU tables', () => {
     expect(table.length).toBe(rules.length * 4)
     const ids = ELEMENTS.filter((e) => e.sim).map((e) => simIdOf(e.id))
     expect(ids.every((id) => id !== undefined && id > 0)).toBe(true)
+  })
+
+  it('encodes pressure, wind, burst and porosity', () => {
+    expect(t[off('blast') + F.pressure]!).toBeGreaterThan(128)
+    expect(t[off('intake') + F.pressure]!).toBeLessThan(128)
+    expect(t[off('fan-up') + F.windY]!).toBeLessThan(128) // up is -y in the grid
+    expect(t[off('fan-right') + F.windX]!).toBeGreaterThan(128)
+    expect(t[off('grate') + F.flags]! & 1).toBe(1)
+    expect(t[off('glass') + F.burstP]!).toBeGreaterThan(0)
+    expect(t[off('bedrock') + F.burstP]!).toBe(0)
+    expect(t[off('sand') + F.windK]!).toBeLessThan(t[off('smoke') + F.windK]!)
+    expect(t[off('stone') + F.windK]!).toBe(0)
+  })
+
+  it('keeps every element id inside the 64 slots the stats pass counts', () => {
+    expect(SIM_ELEMENTS.length).toBeLessThan(64)
+  })
+
+  it('encodes electric parts', () => {
+    const tbl = buildElementTable()
+    expect(tbl[off('wire') + F.flags]! & 2).toBe(2)
+    expect(tbl[off('battery') + F.flags]! & 4).toBe(4)
+    expect(tbl[off('lamp') + F.flags]! & 8).toBe(8)
+    expect(tbl[off('filament') + F.joule]).toBeGreaterThan(0)
+    expect(tbl[off('thermoswitch') + F.gateK]).toBe(360)
+    expect(tbl[off('saltwater') + F.shockP]).toBeGreaterThan(0)
   })
 })

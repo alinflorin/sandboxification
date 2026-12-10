@@ -13,7 +13,7 @@
  */
 
 const COMMON = /* wgsl */ `
-const ES: u32 = 20u;
+const ES: u32 = 28u;
 const AMBIENT_CELL: u32 = 75008u; // 293 << 8
 
 fn hash(x: u32) -> u32 {
@@ -31,8 +31,34 @@ fn mom_of(c: u32) -> u32 { return (c >> 20u) & 15u; }
 fn with_mom(c: u32, m: u32) -> u32 { return (c & 0xFF0FFFFFu) | (min(m, 15u) << 20u); }
 `
 
+// Rigid bodies (Havok crates) are uploaded as two vec4 per body:
+//   [cx, cy, halfW, halfH] in cell coordinates (y down), [angle, vx, vy, omega] per step.
+const BODY_FNS = /* wgsl */ `
+fn body_at(p: vec2<f32>, n: u32) -> i32 {
+  for (var b = 0u; b < n; b++) {
+    let a = bodies[b * 2u];
+    let r = bodies[b * 2u + 1u];
+    let d = p - a.xy;
+    let c = cos(r.x);
+    let sn = sin(r.x);
+    let l = vec2<f32>(c * d.x + sn * d.y, -sn * d.x + c * d.y);
+    // halfH < 0 marks a circle of radius halfW.
+    if (a.w < 0.0) {
+      if (dot(d, d) <= a.z * a.z) { return i32(b); }
+    } else if (abs(l.x) <= a.z && abs(l.y) <= a.w) { return i32(b); }
+  }
+  return -1;
+}
+fn body_vel(b: u32, p: vec2<f32>) -> vec2<f32> {
+  let a = bodies[b * 2u];
+  let r = bodies[b * 2u + 1u];
+  let d = p - a.xy;
+  return vec2<f32>(r.y - r.w * d.y, r.z + r.w * d.x);
+}
+`
+
 const ELEM_ACCESS = /* wgsl */ `
-fn kind_of(t: u32) -> u32 { return elems[t * ES]; }
+fn kind_of(t: u32) -> u32 { if (t == 255u) { return 4u; } return elems[t * ES]; }
 fn dens_of(t: u32) -> i32 { return i32(elems[t * ES + 1u]) - 128; }
 fn mob_of(t: u32) -> u32 { return elems[t * ES + 2u]; }
 `
@@ -43,15 +69,27 @@ ${COMMON}
 @group(0) @binding(1) var<storage, read> elems : array<u32>;
 @group(0) @binding(2) var<storage, read> params : array<u32>;
 @group(0) @binding(3) var<storage, read> counter : array<u32>;
+@group(0) @binding(4) var<storage, read> air : array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> bodies : array<vec4<f32>>;
 ${ELEM_ACCESS}
+${BODY_FNS}
 
+fn is_matter(t: u32) -> bool { let k = kind_of(t); return t != 0u && k >= 1u && k <= 3u; }
+fn wind_k(t: u32) -> f32 { return f32(elems[t * ES + 23u]) / 255.0; }
 fn is_fluid(t: u32) -> bool { let k = kind_of(t); return k == 2u || k == 3u; }
-fn passable(t: u32) -> bool { let k = kind_of(t); return t == 0u || (k >= 1u && k <= 3u); }
+fn passable(t: u32) -> bool { if (t == 255u) { return false; } let k = kind_of(t); return t == 0u || (k >= 1u && k <= 3u); }
 
 // Can the (top) cell trade places with the (bottom) cell, with extra chance factor ch (0..255)?
 fn can_swap(top: u32, bot: u32, ch: u32, s: ptr<function, u32>) -> bool {
   let a = ty(top);
   let b = ty(bot);
+  // Convection: warmer empty air below cooler empty air trades places, carrying heat upward
+  // (and cold air sinks), so flames and hot metal drive real plumes.
+  if (a == 0u && b == 0u) {
+    let dT = i32(temp_of(bot)) - i32(temp_of(top));
+    if (dT <= 2) { return false; }
+    return (rnd(s) & 255u) < min(255u, u32(dT) * 6u);
+  }
   if (!passable(a) || !passable(b)) { return false; }
   if (dens_of(a) <= dens_of(b)) { return false; }
   let m = (min(mob_of(a), mob_of(b)) * ch) / 255u;
@@ -85,6 +123,60 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   var idx = array<u32, 4>(ia, ia + 1u, ia + W, ia + W + 1u);
   var q = array<u32, 4>(cells[idx[0]], cells[idx[1]], cells[idx[2]], cells[idx[3]]);
   var s = hash(gid.x * 1973u + gid.y * 9277u + step * 26699u + 1u);
+
+  // 0. Rigid bodies: cells under a body are locked. Loose matter caught inside is shoved out into
+  // any free neighbouring cell; the body then behaves as an immovable wall for this block.
+  var lock = array<bool, 4>(false, false, false, false);
+  var saved = array<u32, 4>(0u, 0u, 0u, 0u);
+  var any_lock = false;
+  let nbody = params[2];
+  if (nbody > 0u) {
+    for (var i = 0u; i < 4u; i++) {
+      let p = vec2<f32>(f32(idx[i] % W) + 0.5, f32(idx[i] / W) + 0.5);
+      lock[i] = body_at(p, nbody) >= 0;
+      any_lock = any_lock || lock[i];
+    }
+  }
+  if (any_lock) {
+    for (var i = 0u; i < 4u; i++) {
+      if (!lock[i] || !is_matter(ty(q[i]))) { continue; }
+      let mt = ty(q[i]);
+      var best = 99u;
+      var bd = -1.0;
+      let pi = vec2<f32>(f32(idx[i] % W) + 0.5, f32(idx[i] / W) + 0.5);
+      let b0 = body_at(pi, nbody);
+      let ctr = bodies[u32(max(b0, 0)) * 2u].xy;
+      for (var j = 0u; j < 4u; j++) {
+        if (lock[j]) { continue; }
+        let tj = ty(q[j]);
+        if (tj != 0u && !(passable(tj) && dens_of(tj) < dens_of(mt))) { continue; }
+        let pj = vec2<f32>(f32(idx[j] % W) + 0.5, f32(idx[j] / W) + 0.5);
+        let dd = dot(pj - ctr, pj - ctr);
+        if (dd > bd) { bd = dd; best = j; }
+      }
+      if (best < 99u) { let tmp = q[i]; q[i] = q[best]; q[best] = tmp; }
+    }
+    for (var i = 0u; i < 4u; i++) {
+      if (lock[i]) { saved[i] = q[i]; q[i] = 255u; }
+    }
+  }
+
+  // Gravity direction: 0 down, 1 up, 2 left, 3 right, 4 toward the world centre, 5 away from it.
+  // The block is rotated so that "down" in the code below is the real gravity direction.
+  var gmode = params[16];
+  if (gmode >= 4u) {
+    var d = vec2<f32>(f32(W) * 0.5 - f32(x0) - 1.0, f32(H) * 0.5 - f32(y0) - 1.0);
+    if (gmode == 5u) { d = -d; }
+    if (abs(d.x) > abs(d.y)) { gmode = select(2u, 3u, d.x > 0.0); } else { gmode = select(1u, 0u, d.y > 0.0); }
+  }
+  var vmap = array<u32, 4>(0u, 1u, 2u, 3u);
+  if (gmode == 1u) { vmap = array<u32, 4>(2u, 3u, 0u, 1u); }
+  if (gmode == 2u) { vmap = array<u32, 4>(1u, 3u, 0u, 2u); }
+  if (gmode == 3u) { vmap = array<u32, 4>(0u, 2u, 1u, 3u); }
+  if (gmode != 0u) {
+    let rq = q;
+    for (var v = 0u; v < 4u; v++) { q[v] = rq[vmap[v]]; }
+  }
 
   // 1. Gravity: heavier cells sink through lighter ones (gases have negative density and rise).
   for (var col = 0u; col < 2u; col++) {
@@ -147,11 +239,46 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // Cells that came to rest lose their momentum.
-  for (var i = 0u; i < 4u; i++) {
-    if (mom_of(q[i]) > 0u && (rnd(&s) & 3u) == 0u) { q[i] = with_mom(q[i], mom_of(q[i]) - 1u); }
+  if (gmode != 0u) {
+    let vq = q;
+    for (var v = 0u; v < 4u; v++) { q[vmap[v]] = vq[v]; }
   }
 
+  // 4. Wind: moving air shoves loose matter along (light things far more than heavy ones).
+  let AW = W / 4u;
+  let av = air[min((y0 + 1u) / 4u, H / 4u - 1u) * AW + min((x0 + 1u) / 4u, AW - 1u)];
+  if (abs(av.x) + abs(av.y) > 0.02) {
+    for (var row = 0u; row < 2u; row++) {
+      let li = row * 2u;
+      let ri = li + 1u;
+      let tl = ty(q[li]);
+      let tr = ty(q[ri]);
+      if (av.x > 0.0 && is_matter(tl) && passable(tr) && dens_of(tr) < dens_of(tl)) {
+        if (f32(rnd(&s) & 1023u) / 1024.0 < av.x * wind_k(tl) * 3.0) { swap_q(&q, li, ri); }
+      } else if (av.x < 0.0 && is_matter(tr) && passable(tl) && dens_of(tl) < dens_of(tr)) {
+        if (f32(rnd(&s) & 1023u) / 1024.0 < -av.x * wind_k(tr) * 3.0) { swap_q(&q, li, ri); }
+      }
+    }
+    for (var col = 0u; col < 2u; col++) {
+      let tt = ty(q[col]);
+      let bt = ty(q[col + 2u]);
+      if (av.y > 0.0 && is_matter(tt) && passable(bt) && dens_of(bt) < dens_of(tt)) {
+        if (f32(rnd(&s) & 1023u) / 1024.0 < av.y * wind_k(tt) * 3.0) { swap_q(&q, col, col + 2u); }
+      } else if (av.y < 0.0 && is_matter(bt) && passable(tt) && dens_of(tt) < dens_of(bt)) {
+        if (f32(rnd(&s) & 1023u) / 1024.0 < -av.y * wind_k(bt) * 3.0) { swap_q(&q, col, col + 2u); }
+      }
+    }
+  }
+
+  // Cells that came to rest lose their momentum.
+  for (var i = 0u; i < 4u; i++) {
+    // (Electric parts keep their charge state in the momentum bits.)
+    if (mom_of(q[i]) > 0u && (rnd(&s) & 3u) == 0u && (elems[ty(q[i]) * ES + 22u] & 2u) == 0u) { q[i] = with_mom(q[i], mom_of(q[i]) - 1u); }
+  }
+
+  for (var i = 0u; i < 4u; i++) {
+    if (lock[i]) { q[i] = saved[i]; }
+  }
   cells[idx[0]] = q[0];
   cells[idx[1]] = q[1];
   cells[idx[2]] = q[2];
@@ -167,6 +294,7 @@ ${COMMON}
 @group(0) @binding(3) var<storage, read> params : array<u32>;
 @group(0) @binding(4) var<storage, read> counter : array<u32>;
 @group(0) @binding(5) var<storage, read> rules : array<u32>;
+@group(0) @binding(6) var<storage, read> air : array<vec4<f32>>;
 
 const RATE: f32 = 0.22;
 
@@ -206,11 +334,23 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let frac = f32(rnd(&s) & 1023u) / 1024.0;
   var T = u32(clamp(fl + select(0.0, 1.0, frac < v - fl), 0.0, 4095.0));
 
+  // Local air pressure: raises the boiling point (pressure cooker), lowers it in a vacuum.
+  let pr = air[(gid.y / 4u) * (Wu / 4u) + gid.x / 4u].z;
+
   // Phase changes.
   let hiT = elems[t * ES + 5u];
   let loT = elems[t * ES + 7u];
-  if (hiT > 0u && T > hiT) { t = elems[t * ES + 6u]; }
+  var hiEff = f32(hiT);
+  if (hiT > 0u && elems[elems[t * ES + 6u] * ES] == 3u) { hiEff = hiEff * clamp(1.0 + pr * 0.012, 0.6, 3.0); }
+  if (hiT > 0u && f32(T) > hiEff) { t = elems[t * ES + 6u]; }
   else if (loT > 0u && T < loT) { t = elems[t * ES + 8u]; }
+
+  // Overpressure: brittle things shatter, shock-sensitive things detonate.
+  let bp = elems[t * ES + 20u];
+  if (bp > 0u && pr > f32(bp)) {
+    let over = (pr - f32(bp)) / f32(bp);
+    if ((rnd(&s) & 255u) < u32(min(255.0, 90.0 + over * 400.0))) { t = elems[t * ES + 21u]; }
+  }
 
   // Pairwise reactions against one random neighbour.
   let nt = ty(nb[rnd(&s) & 3u]);
@@ -222,9 +362,47 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
+  // Electricity. Parts keep their charge in the momentum nibble: 15/14 = live (passes the
+  // spark on), 13..1 = recovering (refractory, so a pulse runs one way), 0 = idle. A spark moves
+  // one cell per step. Sources count as permanently live; loads glow but never pass sparks on.
+  var mom = mom_of(c);
+  let eflags = elems[t * ES + 22u];
+  if ((eflags & 2u) != 0u) {
+    var live = false;
+    for (var n = 0u; n < 4u; n++) {
+      let nc = nb[n];
+      let nf = elems[ty(nc) * ES + 22u];
+      if ((nf & 4u) != 0u) { live = true; }
+      if ((nf & 2u) != 0u && (nf & 8u) == 0u && mom_of(nc) >= 14u) { live = true; }
+    }
+    let gate = elems[t * ES + 27u];
+    if (gate > 0u && T < gate) { live = false; mom = 0u; }
+    let isLoad = (eflags & 8u) != 0u;
+    if (mom > 0u) {
+      if (!isLoad || (rnd(&s) & 3u) == 0u) { mom = mom - 1u; }
+    }
+    if (live && (mom == 0u || (isLoad && mom < 8u))) { mom = 15u; }
+    if (mom >= 14u && !isLoad) { T = min(4095u, T + elems[t * ES + 24u]); }
+  } else {
+    // Shock: wet or volatile matter reacts to a live wire next to it.
+    let sp = elems[t * ES + 26u];
+    if (sp > 0u) {
+      for (var n = 0u; n < 4u; n++) {
+        let nc = nb[n];
+        let nf = elems[ty(nc) * ES + 22u];
+        if ((nf & 2u) != 0u && (nf & 8u) == 0u && mom_of(nc) >= 14u && (rnd(&s) & 255u) < sp) {
+          t = elems[t * ES + 25u];
+          break;
+        }
+      }
+    }
+  }
+
   // Spontaneous decay.
   let dp = elems[t * ES + 10u];
   if (dp > 0u && (rnd(&s) & 4095u) < dp) { t = elems[t * ES + 9u]; }
+
+  if (t != ty(c)) { mom = 0u; }
 
   // Heat sources and sinks.
   let hmin = elems[t * ES + 11u];
@@ -232,7 +410,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (hmin > 0u && T < hmin) { T = hmin; }
   if (hmax > 0u && T > hmax) { T = hmax; }
 
-  dst[i] = (c & 0xFFF00000u) | (T << 8u) | t;
+  dst[i] = (c & 0xFF000000u) | (mom << 20u) | (T << 8u) | t;
 }
 `
 
@@ -284,6 +462,39 @@ ${COMMON}
 @group(0) @binding(1) var<storage, read> elems : array<u32>;
 @group(0) @binding(2) var<storage, read> params : array<u32>;
 @group(0) @binding(3) var tex : texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(4) var<storage, read> air : array<vec4<f32>>;
+
+// Bilinear air sample (x, y in cell units).
+fn air_at(px: f32, py: f32, W: i32, H: i32) -> vec4<f32> {
+  let AW = W / 4;
+  let AH = H / 4;
+  let fx = clamp(px / 4.0 - 0.5, 0.0, f32(AW - 1));
+  let fy = clamp(py / 4.0 - 0.5, 0.0, f32(AH - 1));
+  let ix = i32(floor(fx));
+  let iy = i32(floor(fy));
+  let jx = min(ix + 1, AW - 1);
+  let jy = min(iy + 1, AH - 1);
+  let tx = fx - f32(ix);
+  let ty_ = fy - f32(iy);
+  let a = mix(air[u32(iy * AW + ix)], air[u32(iy * AW + jx)], tx);
+  let b = mix(air[u32(jy * AW + ix)], air[u32(jy * AW + jx)], tx);
+  return mix(a, b, ty_);
+}
+
+fn heat_ramp(T: f32) -> vec3<f32> {
+  let u = clamp((T - 150.0) / 1800.0, 0.0, 1.0);
+  let c0 = vec3<f32>(0.05, 0.1, 0.45);
+  let c1 = vec3<f32>(0.1, 0.7, 0.75);
+  let c2 = vec3<f32>(0.3, 0.85, 0.3);
+  let c3 = vec3<f32>(1.0, 0.85, 0.15);
+  let c4 = vec3<f32>(1.0, 0.25, 0.1);
+  let c5 = vec3<f32>(1.0, 0.95, 0.9);
+  if (u < 0.2) { return mix(c0, c1, u / 0.2); }
+  if (u < 0.4) { return mix(c1, c2, (u - 0.2) / 0.2); }
+  if (u < 0.6) { return mix(c2, c3, (u - 0.4) / 0.2); }
+  if (u < 0.8) { return mix(c3, c4, (u - 0.6) / 0.2); }
+  return mix(c4, c5, (u - 0.8) / 0.2);
+}
 
 fn unpack_rgb(c: u32) -> vec3<f32> {
   return vec3<f32>(f32(c & 255u), f32((c >> 8u) & 255u), f32((c >> 16u) & 255u)) / 255.0;
@@ -311,6 +522,22 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (t != 0u) { rgb = rgb * (1.0 + (seed - 0.5) * grain * 2.0); }
   if (glow > 0.0) { rgb = rgb * (1.0 + glow * 0.18 * sin(time * 3.0 + seed * 40.0)); }
 
+  // Live electric parts light up (wires flash white-blue, lamps glow in their own colour).
+  let selfFlags = elems[t * ES + 22u];
+  var charge = 0.0;
+  if ((selfFlags & 2u) != 0u) {
+    let m = mom_of(c);
+    if ((selfFlags & 8u) != 0u) {
+      charge = f32(m) / 15.0;
+      rgb = rgb * (0.5 + 0.9 * charge) + vec3<f32>(1.0, 0.9, 0.6) * charge * 0.45;
+    } else if ((selfFlags & 4u) == 0u && m >= 14u) {
+      charge = 1.0;
+      rgb = mix(rgb, vec3<f32>(0.78, 0.94, 1.0), 0.85);
+    } else if ((selfFlags & 4u) != 0u) {
+      rgb = rgb + vec3<f32>(0.1, 0.35, 0.18) * (0.5 + 0.5 * sin(time * 4.0 + seed * 20.0));
+    }
+  }
+
   // Heat tint: hot matter glows red-orange, cold matter picks up a blue cast.
   if (t != 0u) {
     let hot = clamp((T - 650.0) / 800.0, 0.0, 1.0);
@@ -334,22 +561,45 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       let nt = ty(nc);
       let g = f32(elems[nt * ES + 13u]) / 255.0;
       let hotg = clamp((f32(temp_of(nc)) - 800.0) / 900.0, 0.0, 1.0);
-      let e = max(g, hotg * select(0.0, 1.0, nt != 0u));
+      var e = max(g, hotg * select(0.0, 1.0, nt != 0u));
+      let nf = elems[nt * ES + 22u];
+      var nlive = 0.0;
+      if ((nf & 2u) != 0u) {
+        let nm = mom_of(nc);
+        if ((nf & 8u) != 0u) { nlive = f32(nm) / 15.0; } else if ((nf & 4u) == 0u && nm >= 14u) { nlive = 0.8; }
+      }
+      e = max(e, nlive);
       if (e <= 0.0) { continue; }
       let d2 = f32(dx * dx + dy * dy);
       let w = e * exp(-d2 * 0.16);
       var tint = unpack_rgb(elems[nt * ES + 4u]);
       tint = mix(tint, vec3<f32>(1.0, 0.45, 0.12), hotg * 0.6);
+      if (nlive > 0.0) { tint = select(vec3<f32>(0.6, 0.85, 1.0), vec3<f32>(1.0, 0.9, 0.55), (nf & 8u) != 0u); }
       halo += tint * w;
     }
   }
   // Emitters don't bloom onto themselves; other matter catches a little of the light.
   var catch_ = 1.0;
-  if (t != 0u) { catch_ = select(0.35, 0.0, glow > 0.0 || T > 800.0); }
+  if (t != 0u) { catch_ = select(0.35, 0.0, glow > 0.0 || T > 800.0 || charge > 0.0); }
   rgb = rgb + halo * 0.1 * catch_;
 
   // Subtle vignette-free background gradient so empty space isn't flat.
   if (t == 0u) { rgb = rgb + vec3<f32>(0.0, 0.015, 0.03) * (1.0 - f32(y) / f32(H)); }
+
+  // Air: shock waves flash white; overlays (pressure / wind / heat map) are toggled with V.
+  let av = air_at(f32(x) + 0.5, f32(y) + 0.5, W, H);
+  rgb = rgb + vec3<f32>(0.9, 0.95, 1.0) * clamp((abs(av.z) - 14.0) / 70.0, 0.0, 1.0) * 0.28;
+  let overlay = params[15];
+  if (overlay == 1u) {
+    let tint = select(vec3<f32>(0.25, 0.5, 1.0), vec3<f32>(1.0, 0.28, 0.15), av.z > 0.0);
+    rgb = mix(rgb, tint, clamp(abs(av.z) / 14.0, 0.0, 1.0) * 0.6);
+  } else if (overlay == 2u) {
+    let sp = length(av.xy);
+    let fl = 0.5 + 0.5 * sin(dot(vec2<f32>(f32(x), f32(y)), normalize(av.xy + vec2<f32>(1e-4, 0.0))) * 0.9 - time * 6.0);
+    rgb = mix(rgb, vec3<f32>(0.2, 0.95, 0.85) * (0.55 + 0.45 * fl), clamp(sp * 2.2, 0.0, 1.0) * 0.6);
+  } else if (overlay == 3u) {
+    rgb = mix(rgb, heat_ramp(T), 0.78);
+  }
 
   // Soft frame so the world edge reads clearly.
   let ex = min(x, W - 1 - x);
@@ -366,5 +616,246 @@ export const TICK_WGSL = /* wgsl */ `
 @compute @workgroup_size(1, 1, 1)
 fn main() {
   counter[0] = counter[0] + 1u;
+}
+`
+
+// ---------------------------------------------------------------------------------------------
+// Air: a coarse (4x4 cells) pressure + velocity field. Pressure waves, wind, drag from bodies.
+// `src` holds two vec4 per air cell: [pressure source, wind accel x, y, blocked] and
+// [body velocity x, y, weight, 0].
+// ---------------------------------------------------------------------------------------------
+
+export const AIRPREP_WGSL = /* wgsl */ `
+${COMMON}
+@group(0) @binding(0) var<storage, read> cells : array<u32>;
+@group(0) @binding(1) var<storage, read> elems : array<u32>;
+@group(0) @binding(2) var<storage, read> params : array<u32>;
+@group(0) @binding(3) var<storage, read> bodies : array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read_write> src : array<vec4<f32>>;
+${BODY_FNS}
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let W = params[0];
+  let H = params[1];
+  let AW = W / 4u;
+  let AH = H / 4u;
+  if (gid.x >= AW || gid.y >= AH) { return; }
+  var solid = 0u;
+  var sp = 0.0;
+  var sw = vec2<f32>(0.0);
+  for (var dy = 0u; dy < 4u; dy++) {
+    for (var dx = 0u; dx < 4u; dx++) {
+      let c = cells[(gid.y * 4u + dy) * W + gid.x * 4u + dx];
+      let t = ty(c);
+      let k = elems[t * ES];
+      if (k == 4u && (elems[t * ES + 22u] & 1u) == 0u) { solid += 1u; }
+      sp += (f32(elems[t * ES + 17u]) - 128.0) / 127.0;
+      sw += vec2<f32>(f32(elems[t * ES + 18u]) - 128.0, f32(elems[t * ES + 19u]) - 128.0) / 127.0;
+      // Hot gas expands, cold contracts: sealed vessels build pressure.
+      if (k == 3u) {
+        sp += clamp((f32(temp_of(c)) - 293.0) / 293.0 * 0.12, -0.3, 1.0);
+      }
+    }
+  }
+  let i = gid.y * AW + gid.x;
+  src[i * 2u] = vec4<f32>(sp / 16.0 * 2.0, sw.x / 16.0 * 0.05, sw.y / 16.0 * 0.05, select(0.0, 1.0, solid >= 6u));
+  var tgt = vec4<f32>(0.0);
+  let nb = params[2];
+  if (nb > 0u) {
+    let ctr = vec2<f32>(f32(gid.x * 4u) + 2.0, f32(gid.y * 4u) + 2.0);
+    let b = body_at(ctr, nb);
+    if (b >= 0) { tgt = vec4<f32>(body_vel(u32(b), ctr), 1.0, 0.0); }
+  }
+  src[i * 2u + 1u] = tgt;
+}
+`
+
+export const AIRSTEP_WGSL = /* wgsl */ `
+@group(0) @binding(0) var<storage, read> ain : array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read_write> aout : array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> src : array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> params : array<u32>;
+
+const KP: f32 = 0.34;   // pressure gradient -> acceleration
+const KD: f32 = 0.34;   // divergence -> pressure change
+
+fn fetch(ix: i32, iy: i32, own: vec4<f32>, AW: i32, AH: i32) -> vec4<f32> {
+  if (ix < 0 || iy < 0 || ix >= AW || iy >= AH) { return vec4<f32>(own.x, own.y, 0.0, 0.0); } // open edges: pressure escapes
+  let j = u32(iy * AW + ix);
+  if (src[j * 2u].w > 0.5) { return vec4<f32>(0.0, 0.0, own.z, 0.0); }
+  return ain[j];
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let AW = i32(params[0] / 4u);
+  let AH = i32(params[1] / 4u);
+  let x = i32(gid.x);
+  let y = i32(gid.y);
+  if (x >= AW || y >= AH) { return; }
+  let i = u32(y * AW + x);
+  let s0 = src[i * 2u];
+
+  if (s0.w > 0.5) {
+    // Walls feel the pressure of the open air next to them (so overpressure can break them).
+    var sum = 0.0;
+    var n = 0.0;
+    for (var k = 0; k < 4; k++) {
+      let nx = x + select(select(0, -1, k == 2), 1, k == 3);
+      let ny = y + select(select(0, -1, k == 0), 1, k == 1);
+      if (nx < 0 || ny < 0 || nx >= AW || ny >= AH) { continue; }
+      let j = u32(ny * AW + nx);
+      if (src[j * 2u].w < 0.5) { sum += ain[j].z; n += 1.0; }
+    }
+    aout[i] = vec4<f32>(0.0, 0.0, select(0.0, sum / n, n > 0.0), 0.0);
+    return;
+  }
+
+  let a = ain[i];
+  let nN = fetch(x, y - 1, a, AW, AH);
+  let nS = fetch(x, y + 1, a, AW, AH);
+  let nW = fetch(x - 1, y, a, AW, AH);
+  let nE = fetch(x + 1, y, a, AW, AH);
+
+  let grad = vec2<f32>(nE.z - nW.z, nS.z - nN.z) * 0.5;
+  let div = (nE.x - nW.x + nS.y - nN.y) * 0.5;
+  var v = a.xy - grad * KP;
+  var p = a.z - div * KD;
+
+  // Semi-Lagrangian advection: wind carries pressure and momentum downstream.
+  let back = vec2<f32>(f32(x), f32(y)) - a.xy;
+  let bx = floor(back.x);
+  let by = floor(back.y);
+  let fx = back.x - bx;
+  let fy = back.y - by;
+  let s00 = fetch(i32(bx), i32(by), a, AW, AH);
+  let s10 = fetch(i32(bx) + 1, i32(by), a, AW, AH);
+  let s01 = fetch(i32(bx), i32(by) + 1, a, AW, AH);
+  let s11 = fetch(i32(bx) + 1, i32(by) + 1, a, AW, AH);
+  let adv = mix(mix(s00, s10, fx), mix(s01, s11, fx), fy);
+  v = adv.xy + (v - a.xy);
+  p = adv.z + (p - a.z);
+
+  // Viscosity / diffusion.
+  let avg = (nN + nS + nW + nE) * 0.25;
+  v = mix(v, avg.xy, 0.1);
+  p = mix(p, avg.z, 0.06);
+
+  // Sources: emitters, hot gas, fans; moving bodies drag the air along.
+  p += s0.x;
+  v += s0.yz;
+  let tg = src[i * 2u + 1u];
+  if (tg.z > 0.5) { v = mix(v, tg.xy, 0.4); }
+
+  v = v * 0.985;
+  p = p * 0.978;
+  let sp = length(v);
+  if (sp > 0.95) { v = v * (0.95 / sp); }
+  p = clamp(p, -250.0, 250.0);
+  aout[i] = vec4<f32>(v, p, 0.0);
+}
+`
+
+// One workgroup per body: samples a 16x16 lattice inside the body and sums what it touches
+// (fluid density for buoyancy, air velocity and pressure for drag and blast forces).
+export const SENSE_WGSL = /* wgsl */ `
+${COMMON}
+@group(0) @binding(0) var<storage, read> cells : array<u32>;
+@group(0) @binding(1) var<storage, read> elems : array<u32>;
+@group(0) @binding(2) var<storage, read> params : array<u32>;
+@group(0) @binding(3) var<storage, read> bodies : array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> air : array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read_write> sense : array<f32>;
+
+var<workgroup> sh : array<f32, 768>;
+
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) {
+  let b = wid.x;
+  let t = lid.x;
+  let W = i32(params[0]);
+  let H = i32(params[1]);
+  let AW = W / 4;
+  let a = bodies[b * 2u];
+  let r = bodies[b * 2u + 1u];
+  let c = cos(r.x);
+  let sn = sin(r.x);
+  var acc = array<f32, 12>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+  let hh = select(a.w, a.z, a.w < 0.0);
+  for (var k = t; k < 256u; k += 64u) {
+    let l = vec2<f32>(((f32(k % 16u) + 0.5) / 8.0 - 1.0) * a.z, ((f32(k / 16u) + 0.5) / 8.0 - 1.0) * hh);
+    if (a.w < 0.0 && dot(l, l) > a.z * a.z) { continue; }
+    acc[11] += 1.0;
+    let d = vec2<f32>(c * l.x - sn * l.y, sn * l.x + c * l.y);
+    let pos = a.xy + d;
+    let cx = clamp(i32(floor(pos.x)), 0, W - 1);
+    let cy = clamp(i32(floor(pos.y)), 0, H - 1);
+    let cell = cells[u32(cy * W + cx)];
+    let et = ty(cell);
+    let kind = elems[et * ES];
+    var rho = 0.0;
+    if (kind == 1u || kind == 2u) { rho = max(f32(i32(elems[et * ES + 1u]) - 128), 0.0); }
+    let av = air[u32(clamp(cy / 4, 0, H / 4 - 1) * AW + clamp(cx / 4, 0, AW - 1))];
+    acc[0] += rho;
+    acc[1] += select(0.0, 1.0, rho > 0.0);
+    acc[2] += rho * d.x;
+    acc[3] += rho * d.y;
+    acc[4] += av.x;
+    acc[5] += av.y;
+    acc[6] += av.z;
+    acc[7] += av.z * d.x;
+    acc[8] += av.z * d.y;
+    acc[9] += f32(temp_of(cell));
+    acc[10] += select(0.0, 1.0, temp_of(cell) > 600u);
+  }
+  for (var k = 0u; k < 12u; k++) { sh[k * 64u + t] = acc[k]; }
+  workgroupBarrier();
+  for (var st = 32u; st > 0u; st = st / 2u) {
+    if (t < st) {
+      for (var k = 0u; k < 12u; k++) { sh[k * 64u + t] += sh[k * 64u + t + st]; }
+    }
+    workgroupBarrier();
+  }
+  if (t == 0u) {
+    for (var k = 0u; k < 12u; k++) { sense[b * 12u + k] = sh[k * 64u]; }
+  }
+}
+`
+
+// World statistics for the sound engine: cell count per element id, peak pressure and wind.
+export const STATS_WGSL = /* wgsl */ `
+${COMMON}
+@group(0) @binding(0) var<storage, read> cells : array<u32>;
+@group(0) @binding(1) var<storage, read> params : array<u32>;
+@group(0) @binding(2) var<storage, read> air : array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> stats : array<atomic<u32>>;
+
+var<workgroup> hist : array<atomic<u32>, 64>;
+
+@compute @workgroup_size(8, 8, 1)
+fn main(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_index) li: u32,
+) {
+  let W = params[0];
+  let H = params[1];
+  if (li < 64u) { atomicStore(&hist[li], 0u); }
+  workgroupBarrier();
+  if (gid.x < W && gid.y < H) {
+    let t = ty(cells[gid.y * W + gid.x]);
+    if (t < 64u) { atomicAdd(&hist[t], 1u); }
+  }
+  let AW = W / 4u;
+  if (gid.x < AW && gid.y < H / 4u) {
+    let a = air[gid.y * AW + gid.x];
+    atomicMax(&stats[64], bitcast<u32>(abs(a.z)));
+    atomicMax(&stats[65], bitcast<u32>(length(a.xy)));
+  }
+  workgroupBarrier();
+  if (li < 64u) {
+    let n = atomicLoad(&hist[li]);
+    if (n > 0u) { atomicAdd(&stats[li], n); }
+  }
 }
 `

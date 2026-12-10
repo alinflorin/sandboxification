@@ -32,7 +32,7 @@ pnpm dev
 
 The world is a 2D grid simulated entirely on the GPU: a 2x2 block cellular automaton handles gravity, sliding and flow (with fall momentum and splashes), and a second pass handles heat diffusion, phase changes and reactions. Elements are plain data in `src/sim/elements.ts`.
 
-Controls: **Space** pause, **.** step, **S** speed, **[ ]** brush size, **B** brush shape, **C** clear, **/** find an element, **1-9** pick an element in the current category, **Esc** menu.
+Controls: **Space** pause, **.** step, **S** speed, **[ ]** brush size, **B** brush shape, **C** clear, **/** find an element, **1-9** pick an element in the current category, **Esc** menu, **G** gravity mode, **V** cycle the pressure / wind / temperature view, **M** mute, **Ctrl+S** quick save, **F9** quick load, **Ctrl+O** saves.
 
 In dev mode, press **F2** to toggle the Babylon Inspector (scene tree, physics, GPU info). It is not included in production builds.
 
@@ -45,3 +45,14 @@ Other scripts: `pnpm build`, `pnpm typecheck`, `pnpm lint`, `pnpm format`, `pnpm
 ## Contributing / project notes
 
 Major decisions are recorded in [CLAUDE.md](CLAUDE.md) (decisions log) and summarized here. Both files are kept up to date with every major decision.
+
+## Physics at a glance
+
+- **Air layer:** a pressure and wind field runs on the GPU next to the sand. Blasts send shock waves, fans blow, sealed hot gas pressurises, and brittle walls (glass, brick, ice) burst under overpressure. Shock-sensitive Nitrogel and Boomdust chain-detonate. Pressure raises the boiling point.
+- **Convection:** hot air rises and cold air sinks, so fire and lava make plumes that carry heat, smoke and light objects upward.
+- **Electricity:** Copper wire carries sparks one cell per step, then recovers, so pulses run one way. Batteries emit, Lamps glow, Filaments heat up (lights oil, boils water), Thermal switches conduct only when warm, and current through water splits it into Hydrogen.
+- **Gravity modes (G):** down, up, left, right, and radial inward/outward. Rigid bodies follow.
+- **Havok bodies:** crates, iron crates, bouncy balls, planks, ropes pinned to an anchor, motorised paddles and see-saws on hinges.
+- **Crates (Havok):** they float or sink by density (wooden Box floats in water, Iron box sinks), drag through liquids and sand, ride the wind, get thrown by blasts, displace loose matter, and collide with every wall you draw.
+- **Saves:** Ctrl+S / F9, or the Saves dialog (slots in IndexedDB, plus `.sbx` file export and import).
+- **Sound:** all synthesised in the browser (no audio files); toggle in Settings or with M.

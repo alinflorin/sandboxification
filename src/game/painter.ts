@@ -2,6 +2,7 @@ import type { PaintRequest } from '../sim/simulation.ts'
 import { simIdOf } from '../sim/tables.ts'
 import { game } from './state.ts'
 import type { World } from '../world.ts'
+import { RIGID_KINDS, type BoxKind } from '../physics.ts'
 
 /** Turns pointer input into per-frame brush strokes (interpolated so fast drags leave no gaps). */
 export class Painter {
@@ -14,7 +15,11 @@ export class Painter {
   private readonly canvas: HTMLCanvasElement
   private readonly world: World
 
-  constructor(canvas: HTMLCanvasElement, world: World, onBox: (x: number, y: number) => void) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    world: World,
+    onBox: (kind: BoxKind, x: number, y: number) => void,
+  ) {
     this.canvas = canvas
     this.world = world
     canvas.addEventListener('pointerdown', (e) => {
@@ -22,8 +27,9 @@ export class Painter {
       canvas.setPointerCapture(e.pointerId)
       const p = this.at(e)
       this.cur = this.last = p
-      if (game.get().element === 'box') {
-        onBox(p.x, p.y)
+      const el = game.get().element
+      if ((RIGID_KINDS as readonly string[]).includes(el)) {
+        onBox(el as BoxKind, p.x, p.y)
         return
       }
       this.down = true

@@ -1,7 +1,7 @@
 import { ELEMENTS } from './elements.ts'
 
 /** Words per element in the GPU element table. Keep in sync with the WGSL (`ES`). */
-export const ELEMENT_STRIDE = 20
+export const ELEMENT_STRIDE = 28
 export const AMBIENT_K = 293
 export const MAX_K = 4095
 
@@ -25,6 +25,25 @@ export const F = {
   fill: 15,
   /** Inverse thermal mass, 0..255 (255 = changes temperature fastest). */
   invCap: 16,
+  /** Pressure emitted per step, signed byte (128 = none). */
+  pressure: 17,
+  /** Wind emitted: x and y, signed bytes (128 = none). Y is in grid orientation (+ = down). */
+  windX: 18,
+  windY: 19,
+  /** Air pressure above which the cell turns into `burstTo` (0 = never). */
+  burstP: 20,
+  burstTo: 21,
+  /** Bit 0: porous (air passes through a solid). Bit 1: electric. Bit 2: source. Bit 3: load. */
+  flags: 22,
+  /** How strongly wind pushes this element, 0..255. */
+  windK: 23,
+  /** Resistive heating in K per step while a spark passes. */
+  joule: 24,
+  /** Electric shock: turns into `shockTo` next to a live wire with chance `shockP` (0..255). */
+  shockTo: 25,
+  shockP: 26,
+  /** Thermal switch: only conducts at or above this temperature (0 = always). */
+  gateK: 27,
 } as const
 
 const KIND_ID = { powder: 1, liquid: 2, gas: 3, solid: 4 } as const
@@ -70,6 +89,9 @@ export function buildElementTable(): Uint32Array {
   t[F.color] = pack(13, 13, 20)
   t[F.initTemp] = AMBIENT_K
   t[F.fill] = 255
+  t[F.pressure] = 128
+  t[F.windX] = 128
+  t[F.windY] = 128
 
   SIM_ELEMENTS.forEach((e, i) => {
     const s = e.sim!
@@ -97,6 +119,28 @@ export function buildElementTable(): Uint32Array {
     t[o + F.initTemp] = s.temp
     t[o + F.invCap] = byte(1 / (s.heatCap ?? 1))
     t[o + F.fill] = byte(s.fill ?? (s.kind === 'solid' ? 1 : 0.6))
+    t[o + F.pressure] = Math.round(Math.min(1, Math.max(-1, s.pressure ?? 0)) * 127) + 128
+    t[o + F.windX] = Math.round(Math.min(1, Math.max(-1, s.wind?.[0] ?? 0)) * 127) + 128
+    // UI wind y is up; the grid's y axis points down.
+    t[o + F.windY] = Math.round(Math.min(1, Math.max(-1, -(s.wind?.[1] ?? 0))) * 127) + 128
+    if (s.burst) {
+      t[o + F.burstP] = Math.min(255, Math.round(s.burst[0]))
+      t[o + F.burstTo] = resolve(s.burst[1])
+    }
+    t[o + F.flags] =
+      (s.porous ? 1 : 0) |
+      (s.electric ? 2 : 0) |
+      (s.electric === 'source' ? 4 : 0) |
+      (s.electric === 'load' ? 8 : 0)
+    t[o + F.joule] = Math.min(255, Math.round(s.joule ?? 0))
+    if (s.shock) {
+      t[o + F.shockTo] = resolve(s.shock[0])
+      t[o + F.shockP] = byte(s.shock[1])
+    }
+    t[o + F.gateK] = s.gate ?? 0
+    // Light things (gases) are shoved around easily, heavy things barely at all.
+    t[o + F.windK] =
+      s.kind === 'solid' ? 0 : byte(Math.min(1, 1.6 / (1 + Math.max(0, s.density) / 3)))
   })
   return t
 }
@@ -137,6 +181,25 @@ export function buildRules(): Rule[] {
     for (const [i, pi] of Object.entries(igniter)) {
       rules.push({ a: f, b: i, to: 'fire', p: Math.min(1, pf * pi) })
     }
+  }
+  // Lava quenched by water cools straight into obsidian.
+  rules.push({ a: 'lava', b: 'water', to: 'obsidian', p: 0.35 })
+  rules.push({ a: 'lava', b: 'saltwater', to: 'obsidian', p: 0.35 })
+  // Explosives detonate on contact with flame, embers, lava, sparks, or a neighbouring blast.
+  for (const x of ['boomdust', 'nitrogel']) {
+    for (const [i, pi] of Object.entries({
+      fire: 0.6,
+      ember: 0.4,
+      lava: 0.8,
+      spark: 1,
+      blast: 1,
+    })) {
+      rules.push({ a: x, b: i, to: 'blast', p: pi })
+    }
+  }
+  // Hydrogen burns the moment it meets a flame, a spark or hot lava.
+  for (const [i, pi] of Object.entries({ fire: 0.9, ember: 0.6, lava: 0.9, spark: 1, blast: 1 })) {
+    rules.push({ a: 'hydrogen', b: i, to: 'fire', p: pi })
   }
   // Moss spreads by turning adjacent water into more moss.
   rules.push({ a: 'water', b: 'moss', to: 'moss', p: 0.02 })

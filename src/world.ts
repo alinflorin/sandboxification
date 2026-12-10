@@ -15,7 +15,7 @@ export const CELL = 0.1
 
 /** Screen space (CSS px, before UI scale) reserved for the HUD above and below the world. */
 const TOP_INSET = 64
-const BOTTOM_INSET = 128
+const BOTTOM_INSET = 150
 
 /** The 2D world as seen by an orthographic camera, plus pointer ↔ cell mapping. */
 export class World {
@@ -108,6 +108,11 @@ export class World {
     const wx = this.worldW / 2 + (nx - 0.5) * 2 * this.halfW
     const wy = this.worldH / 2 + (0.5 - ny) * 2 * this.halfH
     return { x: wx / CELL, y: (this.worldH - wy) / CELL }
+  }
+
+  /** World position in physics units → cell coordinates. */
+  cellFromWorld(x: number, y: number): { x: number; y: number } {
+    return { x: x / CELL, y: (this.worldH - y) / CELL }
   }
 
   /** Cell coordinates → world position in physics units. */

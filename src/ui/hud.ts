@@ -1,7 +1,11 @@
 import {
   adjustBrush,
   clearWorld,
+  cycleGravity,
+  cycleOverlay,
+  GRAVITY_NAMES,
   game,
+  OVERLAY_NAMES,
   nextSpeed,
   selectElement,
   stepOnce,
@@ -12,6 +16,7 @@ import { CATEGORIES, elementsIn } from '../sim/elements.ts'
 import { h, icon } from './dom.ts'
 import { showDialog } from './dialog.ts'
 import { openSearch } from './search.ts'
+import { openSaves } from './saves-dialog.ts'
 
 function btn(title: string, content: Node | string, onclick: () => void, cls = '') {
   return h(
@@ -56,9 +61,18 @@ export function createHud({ onMenu }: HudHandlers): { fps(value: number): void }
   )
 
   // --- top-right ---
+  const viewBtn = btn('View: Off (V)', icon('layers'), cycleOverlay)
+  const gravityBtn = btn('Gravity: Down (G)', icon('gravity'), cycleGravity)
+  const soundBtn = btn('Sound on/off (M)', icon('sound'), () =>
+    settings.set({ sound: !settings.get().sound }),
+  )
   const topRight = h(
     'div',
     { class: 'hud-panel hud-corner' },
+    viewBtn,
+    gravityBtn,
+    soundBtn,
+    btn('Saves (Ctrl+O) · quick save (Ctrl+S)', icon('save'), openSaves),
     btn('Find element (/)', icon('search'), openSearch),
     btn('Menu (Esc)', icon('menu'), onMenu),
   )
@@ -122,6 +136,17 @@ export function createHud({ onMenu }: HudHandlers): { fps(value: number): void }
     sizeLabel.textContent = String(s.brushSize)
     shapeBtn.replaceChildren(icon(s.brushShape))
     root.hidden = s.screen !== 'playing'
+    const name = OVERLAY_NAMES[s.overlay]
+    viewBtn.title = `View: ${name} (V)`
+    viewBtn.classList.toggle('active', s.overlay !== 0)
+    gravityBtn.title = `Gravity: ${GRAVITY_NAMES[s.gravity]} (G)`
+    gravityBtn.classList.toggle('active', s.gravity !== 0)
+  }
+
+  function renderSound() {
+    const on = settings.get().sound
+    soundBtn.replaceChildren(icon(on ? 'sound' : 'mute'))
+    soundBtn.classList.toggle('active', !on)
   }
 
   let lastCategory = ''
@@ -137,7 +162,11 @@ export function createHud({ onMenu }: HudHandlers): { fps(value: number): void }
     }
     lastElement = s.element
   })
-  settings.subscribe((s) => (fpsEl.hidden = !s.showFps))
+  settings.subscribe((s) => {
+    fpsEl.hidden = !s.showFps
+    renderSound()
+  })
+  renderSound()
 
   const s0 = game.get()
   lastCategory = s0.category

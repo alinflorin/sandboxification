@@ -5,7 +5,17 @@ import { RawTexture } from '@babylonjs/core/Materials/Textures/rawTexture'
 import { Texture } from '@babylonjs/core/Materials/Textures/texture'
 import type { WebGPUEngine } from '@babylonjs/core/Engines/webgpuEngine'
 import type { Scene } from '@babylonjs/core/scene'
-import { MOVE_WGSL, PAINT_WGSL, REACT_WGSL, RENDER_WGSL, TICK_WGSL } from './shaders.ts'
+import {
+  AIRPREP_WGSL,
+  AIRSTEP_WGSL,
+  MOVE_WGSL,
+  PAINT_WGSL,
+  REACT_WGSL,
+  RENDER_WGSL,
+  SENSE_WGSL,
+  STATS_WGSL,
+  TICK_WGSL,
+} from './shaders.ts'
 import {
   AMBIENT_K,
   ELEMENT_STRIDE,
@@ -34,7 +44,58 @@ export interface FrameInput {
   clear: boolean
   /** Monotonic frame counter (drives glow flicker). */
   frame: number
+  /** Debug view: 0 none, 1 pressure, 2 wind, 3 temperature. */
+  overlay: number
+  /** Gravity mode: 0 down, 1 up, 2 left, 3 right, 4 inward (radial), 5 outward. */
+  gravity: number
 }
+
+/** A rigid body as the grid sees it: a rotated rectangle in cell coordinates (y down). */
+export interface BodyState {
+  x: number
+  y: number
+  halfW: number
+  /** Negative marks a circle of radius `halfW`. */
+  halfH: number
+  angle: number
+  /** Velocity in cells per simulation step. */
+  vx: number
+  vy: number
+  /** Angular velocity in radians per simulation step. */
+  omega: number
+}
+
+/** What the grid did to a body, summed over a 16x16 sample lattice inside it. */
+export interface BodySense {
+  /** Fraction (0..1) of samples lying in liquid or powder. */
+  submerged: number
+  /** Mean positive density of the sampled cells (0 = in air). */
+  meanDensity: number
+  /** Density-weighted centre of the displaced matter, relative to the body centre (cells, y down). */
+  centroidX: number
+  centroidY: number
+  /** Mean air velocity over the body, cells per step (y down). */
+  airVx: number
+  airVy: number
+  /** Pressure gradient across the body (per cell, y down). */
+  gradX: number
+  gradY: number
+  meanPressure: number
+  /** Mean temperature (K) and fraction of very hot samples. */
+  temperature: number
+  hotFraction: number
+}
+
+/** Cheap world statistics for the sound engine. */
+export interface WorldStats {
+  /** Cells per sim element id (index = sim id, capped at 64). */
+  counts: Uint32Array
+  peakPressure: number
+  peakWind: number
+}
+
+export const MAX_BODIES = 32
+const SENSE_STRIDE = 12
 
 function pair<T>(f: (p: 0 | 1) => T): [T, T] {
   return [f(0), f(1)]
@@ -47,13 +108,32 @@ export class Simulation {
   readonly texture: RawTexture
   private readonly cells: [StorageBuffer, StorageBuffer]
   private readonly params: StorageBuffer
-  private readonly paramsU32 = new Uint32Array(16)
+  private readonly paramsU32 = new Uint32Array(32)
   private readonly paramsF32 = new Float32Array(this.paramsU32.buffer)
   private readonly move: [ComputeShader, ComputeShader]
   private readonly react: [ComputeShader, ComputeShader]
   private readonly paint: [ComputeShader, ComputeShader]
   private readonly render: [ComputeShader, ComputeShader]
   private readonly tick: ComputeShader
+  private readonly airs: [StorageBuffer, StorageBuffer]
+  private readonly airSrc: StorageBuffer
+  private readonly airPrep: [ComputeShader, ComputeShader]
+  private readonly airStep: [ComputeShader, ComputeShader]
+  private readonly sense: [ComputeShader, ComputeShader]
+  private readonly stats: [ComputeShader, ComputeShader]
+  private readonly bodiesBuf: StorageBuffer
+  private readonly bodiesF32 = new Float32Array(MAX_BODIES * 8)
+  private bodyCount = 0
+  private readonly senseBuf: StorageBuffer
+  private senseBusy = false
+  private senseOut: BodySense[] = []
+  private readonly statsBuf: StorageBuffer
+  private statsBusy = false
+  private statsOut: WorldStats = {
+    counts: new Uint32Array(64),
+    peakPressure: 0,
+    peakWind: 0,
+  }
   private readonly initCells: Uint32Array
   private cur = 0
   private readonly fillByElement: Uint32Array
@@ -82,7 +162,13 @@ export class Simulation {
     this.paramsU32[1] = height
     this.paramsU32[3] = rules.length / 4
 
-    this.params = new StorageBuffer(engine, 64)
+    this.params = new StorageBuffer(engine, 128)
+    const airBytes = (width / 4) * (height / 4) * 16
+    this.airs = [new StorageBuffer(engine, airBytes), new StorageBuffer(engine, airBytes)]
+    this.airSrc = new StorageBuffer(engine, airBytes * 2)
+    this.bodiesBuf = new StorageBuffer(engine, MAX_BODIES * 32)
+    this.senseBuf = new StorageBuffer(engine, MAX_BODIES * SENSE_STRIDE * 4)
+    this.statsBuf = new StorageBuffer(engine, 72 * 4)
     const counter = new StorageBuffer(engine, 16)
     counter.update(new Uint32Array(4))
 
@@ -109,7 +195,16 @@ export class Simulation {
       )
 
     this.move = pair((p) => {
-      const cs = make(`move${p}`, MOVE_WGSL, { cells: 0, elems: 1, params: 2, counter: 3 })
+      const cs = make(`move${p}`, MOVE_WGSL, {
+        cells: 0,
+        elems: 1,
+        params: 2,
+        counter: 3,
+        air: 4,
+        bodies: 5,
+      })
+      cs.setStorageBuffer('air', this.airs[1 - p])
+      cs.setStorageBuffer('bodies', this.bodiesBuf)
       cs.setStorageBuffer('cells', this.cells[p])
       cs.setStorageBuffer('elems', elems)
       cs.setStorageBuffer('params', this.params)
@@ -124,7 +219,9 @@ export class Simulation {
         params: 3,
         counter: 4,
         rules: 5,
+        air: 6,
       })
+      cs.setStorageBuffer('air', this.airs[1 - p])
       cs.setStorageBuffer('src', this.cells[p])
       cs.setStorageBuffer('dst', this.cells[1 - p])
       cs.setStorageBuffer('elems', elems)
@@ -141,11 +238,60 @@ export class Simulation {
       return cs
     })
     this.render = pair((p) => {
-      const cs = make(`render${p}`, RENDER_WGSL, { cells: 0, elems: 1, params: 2, tex: 3 })
+      const cs = make(`render${p}`, RENDER_WGSL, { cells: 0, elems: 1, params: 2, tex: 3, air: 4 })
+      cs.setStorageBuffer('air', this.airs[p])
       cs.setStorageBuffer('cells', this.cells[p])
       cs.setStorageBuffer('elems', elems)
       cs.setStorageBuffer('params', this.params)
       cs.setStorageTexture('tex', this.texture)
+      return cs
+    })
+    this.airPrep = pair((p) => {
+      const cs = make(`airprep${p}`, AIRPREP_WGSL, {
+        cells: 0,
+        elems: 1,
+        params: 2,
+        bodies: 3,
+        src: 4,
+      })
+      cs.setStorageBuffer('cells', this.cells[p])
+      cs.setStorageBuffer('elems', elems)
+      cs.setStorageBuffer('params', this.params)
+      cs.setStorageBuffer('bodies', this.bodiesBuf)
+      cs.setStorageBuffer('src', this.airSrc)
+      return cs
+    })
+    this.airStep = pair((p) => {
+      const cs = make(`airstep${p}`, AIRSTEP_WGSL, { ain: 0, aout: 1, src: 2, params: 3 })
+      cs.setStorageBuffer('ain', this.airs[p])
+      cs.setStorageBuffer('aout', this.airs[1 - p])
+      cs.setStorageBuffer('src', this.airSrc)
+      cs.setStorageBuffer('params', this.params)
+      return cs
+    })
+    this.sense = pair((p) => {
+      const cs = make(`sense${p}`, SENSE_WGSL, {
+        cells: 0,
+        elems: 1,
+        params: 2,
+        bodies: 3,
+        air: 4,
+        sense: 5,
+      })
+      cs.setStorageBuffer('cells', this.cells[p])
+      cs.setStorageBuffer('elems', elems)
+      cs.setStorageBuffer('params', this.params)
+      cs.setStorageBuffer('bodies', this.bodiesBuf)
+      cs.setStorageBuffer('air', this.airs[p])
+      cs.setStorageBuffer('sense', this.senseBuf)
+      return cs
+    })
+    this.stats = pair((p) => {
+      const cs = make(`stats${p}`, STATS_WGSL, { cells: 0, params: 1, air: 2, stats: 3 })
+      cs.setStorageBuffer('cells', this.cells[p])
+      cs.setStorageBuffer('params', this.params)
+      cs.setStorageBuffer('air', this.airs[p])
+      cs.setStorageBuffer('stats', this.statsBuf)
       return cs
     })
     this.tick = make('tick', TICK_WGSL, { counter: 0 })
@@ -158,7 +304,68 @@ export class Simulation {
   }
 
   private all(): ComputeShader[] {
-    return [...this.move, ...this.react, ...this.paint, ...this.render, this.tick]
+    return [
+      ...this.move,
+      ...this.react,
+      ...this.paint,
+      ...this.render,
+      ...this.airPrep,
+      ...this.airStep,
+      ...this.sense,
+      ...this.stats,
+      this.tick,
+    ]
+  }
+
+  /** Replaces the rigid bodies the grid reacts to (at most MAX_BODIES). */
+  setBodies(bodies: readonly BodyState[]): void {
+    const n = Math.min(bodies.length, MAX_BODIES)
+    this.bodyCount = n
+    const f = this.bodiesF32
+    for (let i = 0; i < n; i++) {
+      const b = bodies[i]!
+      f.set([b.x, b.y, b.halfW, b.halfH, b.angle, b.vx, b.vy, b.omega], i * 8)
+    }
+  }
+
+  /** The most recent (a few frames old) feedback for each body passed to `setBodies`. */
+  bodySense(): readonly BodySense[] {
+    return this.senseOut
+  }
+
+  worldStats(): WorldStats {
+    return this.statsOut
+  }
+
+  /** Which coarse (4x4-cell) air blocks are solid walls, for building rigid-body colliders. */
+  async readSolidMask(): Promise<{ mask: Uint8Array; cols: number; rows: number }> {
+    const cols = this.width / 4
+    const rows = this.height / 4
+    const raw = await this.airSrc.read(0, cols * rows * 32)
+    const f = new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength))
+    const mask = new Uint8Array(cols * rows)
+    for (let i = 0; i < mask.length; i++) mask[i] = f[i * 8 + 3]! > 0.5 ? 1 : 0
+    return { mask, cols, rows }
+  }
+
+  /** Reads the whole cell grid back (for saving). */
+  async readCells(): Promise<Uint32Array> {
+    const data = await this.cells[this.cur]!.read(undefined, undefined, undefined, true)
+    return new Uint32Array(
+      data.buffer.slice(data.byteOffset, data.byteOffset + this.width * this.height * 4),
+    )
+  }
+
+  /** Replaces the whole world (loading a save). Air is reset to calm. */
+  writeCells(data: Uint32Array): void {
+    if (data.length !== this.width * this.height) throw new Error('Save does not match the grid.')
+    this.cells[0].update(data)
+    this.cells[1].update(data)
+    const calm = new Float32Array((this.width / 4) * (this.height / 4) * 4)
+    this.airs[0].update(calm)
+    this.airs[1].update(calm)
+    this.cur = 0
+    this.clearPending = false
   }
 
   /** Dev/debug only: reads the current cell grid back to the CPU (slow). */
@@ -183,6 +390,9 @@ export class Simulation {
       this.clearPending = false
       this.cells[0].update(this.initCells)
       this.cells[1].update(this.initCells)
+      const calm = new Float32Array((this.width / 4) * (this.height / 4) * 4)
+      this.airs[0].update(calm)
+      this.airs[1].update(calm)
       this.cur = 0
     }
 
@@ -200,20 +410,108 @@ export class Simulation {
       f[11] = p.y1
       f[12] = p.radius
     }
+    u[2] = this.bodyCount
     u[13] = input.frame
     u[14] = input.frame
+    u[15] = input.overlay
+    u[16] = input.gravity
     this.params.update(u)
+    this.bodiesBuf.update(this.bodiesF32)
 
     if (p) this.dispatchGrid(this.paint[this.cur]!)
 
     const mx = Math.ceil(this.width / 16)
     const my = Math.ceil(this.height / 16)
+    const ax = Math.ceil(this.width / 4 / 8)
+    const ay = Math.ceil(this.height / 4 / 8)
     for (let i = 0; i < input.steps; i++) {
+      this.airPrep[this.cur]!.dispatch(ax, ay)
+      this.airStep[this.cur]!.dispatch(ax, ay)
       this.move[this.cur]!.dispatch(mx, my)
       this.react[this.cur]!.dispatch(Math.ceil(this.width / 8), Math.ceil(this.height / 8))
       this.tick.dispatch(1)
       this.cur = 1 - this.cur
     }
     this.dispatchGrid(this.render[this.cur]!)
+    if (this.bodyCount > 0) this.sampleBodies()
+    if (input.frame % 6 === 0) this.sampleStats()
+  }
+
+  private sampleBodies(): void {
+    this.sense[this.cur]!.dispatch(this.bodyCount)
+    if (this.senseBusy) return
+    this.senseBusy = true
+    const n = this.bodyCount
+    this.senseBuf
+      .read(0, n * SENSE_STRIDE * 4)
+      .then((raw) => {
+        const f = new Float32Array(
+          raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength),
+        )
+        const out: BodySense[] = []
+        for (let b = 0; b < n; b++) {
+          const o = b * SENSE_STRIDE
+          const rho = f[o]!
+          const cnt = f[o + 1]!
+          const SAMPLES = Math.max(1, f[o + 11]!)
+          const gx = this.sampleVar(b, 'x')
+          const gy = this.sampleVar(b, 'y')
+          out.push({
+            submerged: cnt / SAMPLES,
+            meanDensity: rho / SAMPLES,
+            centroidX: rho > 0 ? f[o + 2]! / rho : 0,
+            centroidY: rho > 0 ? f[o + 3]! / rho : 0,
+            airVx: f[o + 4]! / SAMPLES,
+            airVy: f[o + 5]! / SAMPLES,
+            meanPressure: f[o + 6]! / SAMPLES,
+            gradX: f[o + 7]! / gx,
+            gradY: f[o + 8]! / gy,
+            temperature: f[o + 9]! / SAMPLES,
+            hotFraction: f[o + 10]! / SAMPLES,
+          })
+        }
+        this.senseOut = out
+      })
+      .catch(() => {})
+      .finally(() => {
+        this.senseBusy = false
+      })
+  }
+
+  /** Σ d² over the sample lattice along one axis (normalises the pressure gradient). */
+  private sampleVar(b: number, axis: 'x' | 'y'): number {
+    const hw = this.bodiesF32[b * 8 + 2]!
+    const hh = this.bodiesF32[b * 8 + 3]!
+    const half = axis === 'x' || hh < 0 ? hw : hh
+    // Lattice offsets are ((k + 0.5) / 8 - 1) * half for k in 0..15; rotation is ignored here
+    // (an acceptable approximation for a pressure gradient estimate).
+    let sum = 0
+    for (let k = 0; k < 16; k++) {
+      const d = ((k + 0.5) / 8 - 1) * half
+      sum += d * d
+    }
+    return Math.max(1e-3, sum * 16)
+  }
+
+  private sampleStats(): void {
+    if (this.statsBusy) return
+    this.statsBusy = true
+    this.statsBuf.update(new Uint32Array(72))
+    this.stats[this.cur]!.dispatch(Math.ceil(this.width / 8), Math.ceil(this.height / 8))
+    this.statsBuf
+      .read(0, 72 * 4)
+      .then((raw) => {
+        const u = new Uint32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength))
+        const f = new Float32Array(u.buffer)
+        this.statsOut = {
+          counts: u.slice(0, 64),
+          peakPressure: f[64]!,
+          peakWind: f[65]!,
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        this.statsBusy = false
+      })
   }
 }

@@ -3,6 +3,7 @@ import { h } from './dom.ts'
 import { showDialog } from './dialog.ts'
 import { confirmClear } from './hud.ts'
 import { openSettings } from './settings-dialog.ts'
+import { openSaves } from './saves-dialog.ts'
 
 function button(label: string, onclick: () => void, primary = false) {
   return h(
@@ -43,11 +44,16 @@ export function createMenu(): void {
           title
             ? button('Play', () => game.set({ screen: 'playing' }), true)
             : button('Resume', () => game.set({ screen: 'playing' }), true),
+          button('Saves', openSaves),
           button('Settings', openSettings),
           title ? button('About', about) : button('Clear world', () => void confirmClear()),
           title ? null : button('Main menu', () => game.set({ screen: 'menu' })),
         ),
-        h('p', { class: 'hint' }, 'Space pause · / find element · [ ] brush size · Esc menu'),
+        h(
+          'p',
+          { class: 'hint' },
+          'Space pause · / find element · V view · M mute · Ctrl+S quick save · Esc menu',
+        ),
       ),
     )
     root.querySelector<HTMLButtonElement>('.primary')?.focus()

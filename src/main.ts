@@ -4,13 +4,31 @@ import { Scene } from '@babylonjs/core/scene'
 import { HemisphericLight } from '@babylonjs/core/Lights/hemisphericLight'
 import { Vector3 } from '@babylonjs/core/Maths/math.vector'
 import { Color4 } from '@babylonjs/core/Maths/math.color'
-import { clearBoxes, constrainTo2D, createBounds, enablePhysics, spawnBox } from './physics.ts'
+import {
+  applyGridForces,
+  bodyStates,
+  boxCount,
+  clearBoxes,
+  constrainTo2D,
+  createBounds,
+  enablePhysics,
+  setPhysicsEvents,
+  setGravityMode,
+  applyRadialGravity,
+  spawnBox,
+  updateTerrain,
+} from './physics.ts'
+import { audio } from './audio/audio.ts'
+import { initPersistence } from './game/persist.ts'
+import { simIdOf } from './sim/tables.ts'
+import { getElement } from './sim/elements.ts'
 import { setupPwa } from './pwa.ts'
 import { game } from './game/state.ts'
 import { settings } from './game/settings.ts'
 import { Painter } from './game/painter.ts'
-import { Simulation } from './sim/simulation.ts'
+import { Simulation, type PaintRequest } from './sim/simulation.ts'
 import { World } from './world.ts'
+import { toast } from './ui/toast.ts'
 import { createHud } from './ui/hud.ts'
 import { createMenu } from './ui/menu.ts'
 import { createBrushCursor } from './ui/brush-cursor.ts'
@@ -21,6 +39,15 @@ const GRID_W = 768
 const GRID_H = 432
 /** Simulation steps per rendered frame at 1x speed. */
 const BASE_STEPS = 3
+
+function unlockAudio() {
+  audio.unlock()
+}
+
+function applyAudio() {
+  audio.setEnabled(settings.get().sound)
+  audio.setVolume(settings.get().volume)
+}
 
 function applyScale() {
   document.documentElement.style.setProperty('--ui-scale', String(settings.get().uiScale))
@@ -54,12 +81,62 @@ async function main() {
   settings.subscribe(applyScale)
   applyScale()
 
-  const painter = new Painter(canvas, world, (x, y) => {
+  const painter = new Painter(canvas, world, (kind, x, y) => {
     const p = world.worldFromCell(x, y)
-    spawnBox(scene, p)
+    if (!spawnBox(scene, p, kind)) toast('Too many crates: clear some first.', { kind: 'warning' })
+  })
+  initPersistence(sim, scene)
+
+  // Sound: browsers need a user gesture first. UI clicks get a blip; picking an element chimes.
+  window.addEventListener('pointerdown', unlockAudio)
+  window.addEventListener('keydown', unlockAudio)
+  document.addEventListener('click', (e) => {
+    if ((e.target as HTMLElement).closest('button:not(.chip)')) audio.click()
+  })
+  let lastEl = game.get().element
+  game.subscribe((s) => {
+    if (s.element !== lastEl) {
+      lastEl = s.element
+      audio.pick(s.category)
+    }
+  })
+  settings.subscribe(applyAudio)
+  applyAudio()
+  setPhysicsEvents({
+    impact: (strength, kind) => audio.thud(strength, kind),
+    splash: (speed) => audio.splash(speed),
+    shatter: (strength) => {
+      audio.shatter()
+      audio.boom(strength * 0.25)
+    },
+    burnt: (x, y) => {
+      const c = world.cellFromWorld(x, y)
+      pendingPaints.push({
+        x0: c.x,
+        y0: c.y,
+        x1: c.x,
+        y1: c.y,
+        radius: 6,
+        shape: 'circle',
+        simId: simIdOf('fire')!,
+      })
+      pendingPaints.push({
+        x0: c.x,
+        y0: c.y + 3,
+        x1: c.x,
+        y1: c.y + 3,
+        radius: 5,
+        shape: 'circle',
+        simId: simIdOf('ash')!,
+      })
+    },
   })
 
+  const pendingPaints: PaintRequest[] = []
   let frame = 0
+  let terrainBusy = false
+  let lastGravity = 0
+  let lastBoxes = 0
   let accumulator = 0
   let lastStep = game.get().stepToken
   let lastClear = game.get().clearToken
@@ -84,8 +161,39 @@ async function main() {
       clearBoxes()
     }
 
-    sim.frame({ paint: painter.consume(), steps, clear, frame })
+    const paint = painter.consume() ?? pendingPaints.shift() ?? null
+    sim.setBodies(bodyStates())
+    sim.frame({ paint, steps, clear, frame, overlay: s.overlay, gravity: s.gravity })
+    if (s.gravity !== lastGravity) {
+      lastGravity = s.gravity
+      setGravityMode(scene, s.gravity)
+    }
+    if (steps > 0) applyRadialGravity()
     constrainTo2D()
+    if (boxCount() > 0 && steps > 0) {
+      applyGridForces(sim.bodySense(), engine.getDeltaTime() / 1000)
+    }
+
+    // Keep the rigid-body colliders in step with the grid's walls (a few times a second).
+    const boxes = boxCount()
+    const boxesChanged = boxes !== lastBoxes
+    lastBoxes = boxes
+    if (boxes > 0 && (frame % 12 === 0 || boxesChanged) && !terrainBusy) {
+      terrainBusy = true
+      sim
+        .readSolidMask()
+        .then(({ mask, cols, rows }) => updateTerrain(scene, mask, cols, rows))
+        .catch(() => {})
+        .finally(() => {
+          terrainBusy = false
+        })
+    }
+
+    // Sound that follows the world.
+    const active = s.screen === 'playing' && !s.simPaused
+    const cat = paint ? getElement(s.element)?.category : undefined
+    audio.brushing(cat && simIdOf(s.element) !== undefined ? cat : null, s.brushSize / 24)
+    audio.ambient(sim.worldStats(), active)
   })
 
   if (import.meta.env.DEV) (window as unknown as { sim: Simulation }).sim = sim

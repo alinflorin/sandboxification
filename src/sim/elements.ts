@@ -4,7 +4,16 @@
  * negative rises. `air` is an implicit element with sim id 0 and is never listed here.
  */
 
-export type CategoryId = 'powder' | 'liquid' | 'gas' | 'solid' | 'energy' | 'rigid' | 'tool'
+export type CategoryId =
+  | 'powder'
+  | 'liquid'
+  | 'gas'
+  | 'solid'
+  | 'energy'
+  | 'circuit'
+  | 'force'
+  | 'rigid'
+  | 'tool'
 export type SimKind = 'powder' | 'liquid' | 'gas' | 'solid'
 
 export interface Category {
@@ -36,6 +45,23 @@ export interface SimProps {
   glow?: number
   /** Chance a brush stroke fills a cell (spray feel for loose matter). Default depends on kind. */
   fill?: number
+  /** Pressure emitted into the air each step (-1..1). Positive pushes air out, negative sucks in. */
+  pressure?: number
+  /** Wind blown into the air each step as [x, y] (-1..1; y is up in the UI sense). */
+  wind?: readonly [x: number, y: number]
+  /** Above this air pressure the cell turns into the target element (shatter, detonate). */
+  burst?: readonly [pressure: number, target: string]
+  /** Solid that still lets air and wind through (grates, fans). */
+  porous?: boolean
+  /** Electricity. `wire` passes sparks on, `source` emits them forever, `load` takes them and
+   * glows without passing them on (lamps). */
+  electric?: 'wire' | 'source' | 'load'
+  /** Kelvin added every step while a spark runs through this element (resistive heating). */
+  joule?: number
+  /** Next to a live wire, this element turns into the target with the given chance per step. */
+  shock?: readonly [target: string, chance: number]
+  /** A wire that only conducts while at least this hot (thermal switch). */
+  gate?: number
 }
 
 export interface ElementDef {
@@ -55,6 +81,8 @@ export const CATEGORIES: readonly Category[] = [
   { id: 'gas', name: 'Gases' },
   { id: 'solid', name: 'Solids' },
   { id: 'energy', name: 'Energy' },
+  { id: 'circuit', name: 'Circuits' },
+  { id: 'force', name: 'Forces' },
   { id: 'rigid', name: 'Rigid' },
   { id: 'tool', name: 'Tools' },
 ]
@@ -163,6 +191,7 @@ export const ELEMENTS: readonly ElementDef[] = [
     color: '#3b82f0',
     blurb: 'Flows, freezes and boils.',
     sim: {
+      shock: ['hydrogen', 0.012],
       kind: 'liquid',
       heatCap: 3,
 
@@ -181,6 +210,7 @@ export const ELEMENTS: readonly ElementDef[] = [
     color: '#4d9fcf',
     blurb: 'Salty water. Freezes later than fresh water.',
     sim: {
+      shock: ['hydrogen', 0.04],
       kind: 'liquid',
       heatCap: 2.8,
 
@@ -199,6 +229,7 @@ export const ELEMENTS: readonly ElementDef[] = [
     color: '#5b4630',
     blurb: 'Floats on water. Very flammable.',
     sim: {
+      shock: ['fire', 0.2],
       kind: 'liquid',
       heatCap: 1.6,
 
@@ -354,6 +385,7 @@ export const ELEMENTS: readonly ElementDef[] = [
       temp: 293,
       hot: [1800, 'lava'],
       fill: 1,
+      burst: [110, 'gravel'],
     },
   },
   {
@@ -389,6 +421,7 @@ export const ELEMENTS: readonly ElementDef[] = [
       hot: [2200, 'lava'],
       glow: 0.05,
       fill: 1,
+      burst: [26, 'shards'],
     },
   },
   {
@@ -407,6 +440,7 @@ export const ELEMENTS: readonly ElementDef[] = [
       hot: [274, 'water'],
       glow: 0.1,
       fill: 1,
+      burst: [20, 'frost'],
     },
   },
   {
@@ -510,13 +544,411 @@ export const ELEMENTS: readonly ElementDef[] = [
       fill: 1,
     },
   },
+  {
+    id: 'shards',
+    name: 'Shards',
+    category: 'powder',
+    color: '#bfe9f2',
+    blurb: 'Sharp glass fragments. Melts back into glass.',
+    sim: {
+      kind: 'powder',
+      density: 11,
+      conduct: 0.35,
+      temp: 293,
+      hot: [1500, 'glass'],
+      glow: 0.04,
+      fill: 0.5,
+    },
+  },
+  {
+    id: 'boomdust',
+    name: 'Boomdust',
+    category: 'powder',
+    color: '#5c4a3a',
+    blurb: 'Volatile grit. Detonates when hot or squeezed.',
+    sim: {
+      shock: ['blast', 1],
+      kind: 'powder',
+      density: 9,
+      conduct: 0.25,
+      temp: 293,
+      hot: [520, 'blast'],
+      burst: [14, 'blast'],
+      fill: 0.5,
+    },
+  },
+  {
+    id: 'nitrogel',
+    name: 'Nitrogel',
+    category: 'liquid',
+    color: '#d9f26b',
+    blurb: 'Shock-sensitive liquid. A pressure wave sets it off, so blasts chain.',
+    sim: {
+      shock: ['blast', 1],
+      kind: 'liquid',
+      density: 7,
+      mobility: 0.6,
+      conduct: 0.3,
+      temp: 293,
+      hot: [430, 'blast'],
+      burst: [7, 'blast'],
+      glow: 0.08,
+      fill: 0.6,
+    },
+  },
+  {
+    id: 'bedrock',
+    name: 'Bedrock',
+    category: 'solid',
+    color: '#2f3038',
+    blurb: 'Indestructible wall. Nothing dissolves, melts or bursts it.',
+    sim: { kind: 'solid', heatCap: 40, density: 30, conduct: 0.02, temp: 293, fill: 1 },
+  },
+  {
+    id: 'steel',
+    name: 'Steel',
+    category: 'solid',
+    color: '#aeb7c4',
+    blurb: 'Conducts heat superbly and holds against blasts.',
+    sim: {
+      kind: 'solid',
+      heatCap: 2.5,
+      density: 24,
+      conduct: 0.95,
+      temp: 293,
+      hot: [1750, 'lava'],
+      burst: [220, 'gravel'],
+      electric: 'wire',
+      fill: 1,
+    },
+  },
+  {
+    id: 'brick',
+    name: 'Brick',
+    category: 'solid',
+    color: '#b5573e',
+    blurb: 'Sturdy wall that cracks to gravel under extreme pressure.',
+    sim: {
+      kind: 'solid',
+      heatCap: 2.5,
+      density: 21,
+      conduct: 0.25,
+      temp: 293,
+      hot: [1900, 'lava'],
+      burst: [150, 'gravel'],
+      fill: 1,
+    },
+  },
+  {
+    id: 'obsidian',
+    name: 'Obsidian',
+    category: 'solid',
+    color: '#241a33',
+    blurb: 'Volcanic glass, born when lava meets water.',
+    sim: {
+      kind: 'solid',
+      heatCap: 2,
+      density: 21,
+      conduct: 0.3,
+      temp: 293,
+      hot: [1700, 'lava'],
+      burst: [60, 'shards'],
+      glow: 0.03,
+      fill: 1,
+    },
+  },
+  {
+    id: 'grate',
+    name: 'Grate',
+    category: 'solid',
+    color: '#7d8590',
+    blurb: 'A mesh wall: holds back matter but lets air and wind through.',
+    sim: {
+      kind: 'solid',
+      heatCap: 1.5,
+      density: 22,
+      conduct: 0.7,
+      temp: 293,
+      hot: [1700, 'lava'],
+      porous: true,
+      fill: 1,
+    },
+  },
+  // --- circuits ---
+  {
+    id: 'wire',
+    name: 'Copper',
+    category: 'circuit',
+    color: '#c9773e',
+    blurb: 'Conducts sparks. A pulse runs along it, then it needs a moment to recover.',
+    sim: {
+      kind: 'solid',
+      heatCap: 1.2,
+      density: 23,
+      conduct: 0.9,
+      temp: 293,
+      hot: [1350, 'lava'],
+      electric: 'wire',
+      fill: 1,
+    },
+  },
+  {
+    id: 'battery',
+    name: 'Battery',
+    category: 'circuit',
+    color: '#3b9c63',
+    blurb: 'Pulses sparks into any wire it touches, again and again.',
+    sim: {
+      kind: 'solid',
+      heatCap: 3,
+      density: 23,
+      conduct: 0.2,
+      temp: 293,
+      electric: 'source',
+      glow: 0.12,
+      fill: 1,
+    },
+  },
+  {
+    id: 'lamp',
+    name: 'Lamp',
+    category: 'circuit',
+    color: '#9a8f6a',
+    blurb: 'Lights up while sparks reach it.',
+    sim: {
+      kind: 'solid',
+      heatCap: 1,
+      density: 21,
+      conduct: 0.3,
+      temp: 293,
+      electric: 'load',
+      hot: [1400, 'glass'],
+      fill: 1,
+    },
+  },
+  {
+    id: 'filament',
+    name: 'Filament',
+    category: 'circuit',
+    color: '#8a6f5e',
+    blurb: 'A resistive wire: it heats up fast when current passes. Lights fires, boils water.',
+    sim: {
+      kind: 'solid',
+      heatCap: 0.5,
+      density: 23,
+      conduct: 0.5,
+      temp: 293,
+      electric: 'wire',
+      joule: 60,
+      hot: [2400, 'smoke'],
+      fill: 1,
+    },
+  },
+  {
+    id: 'thermoswitch',
+    name: 'Thermal switch',
+    category: 'circuit',
+    color: '#8a6fc4',
+    blurb: 'A wire that only conducts once it is warm (above about 360 K).',
+    sim: {
+      kind: 'solid',
+      heatCap: 0.8,
+      density: 23,
+      conduct: 0.8,
+      temp: 293,
+      electric: 'wire',
+      gate: 360,
+      hot: [1500, 'lava'],
+      fill: 1,
+    },
+  },
+  {
+    id: 'hydrogen',
+    name: 'Hydrogen',
+    category: 'gas',
+    color: '#bfe6ff',
+    blurb: 'Very light gas from splitting water with current. Burns fiercely.',
+    sim: {
+      kind: 'gas',
+      heatCap: 0.4,
+      density: -9,
+      mobility: 0.9,
+      conduct: 0.15,
+      temp: 293,
+      hot: [820, 'fire'],
+      fill: 0.4,
+    },
+  },
+  // --- forces ---
+  {
+    id: 'blast',
+    name: 'Blast',
+    category: 'force',
+    color: '#fff1b8',
+    blurb: 'A burst of expanding gas. Flings everything outward.',
+    sim: {
+      kind: 'gas',
+      heatCap: 0.5,
+      density: -6,
+      mobility: 0.6,
+      conduct: 0.9,
+      temp: 1500,
+      decay: ['fire', 420 / 4096],
+      hold: { min: 1200 },
+      pressure: 0.6,
+      glow: 1,
+      fill: 0.6,
+    },
+  },
+  {
+    id: 'compressor',
+    name: 'Compressor',
+    category: 'force',
+    color: '#d8742f',
+    blurb: 'Pumps pressure into the air around it.',
+    sim: {
+      kind: 'solid',
+      heatCap: 6,
+      density: 24,
+      conduct: 0.3,
+      temp: 293,
+      pressure: 0.35,
+      fill: 1,
+    },
+  },
+  {
+    id: 'intake',
+    name: 'Intake',
+    category: 'force',
+    color: '#4a7fd0',
+    blurb: 'Draws air in and drops the pressure around it.',
+    sim: {
+      kind: 'solid',
+      heatCap: 6,
+      density: 24,
+      conduct: 0.3,
+      temp: 293,
+      pressure: -0.35,
+      fill: 1,
+    },
+  },
+  {
+    id: 'fan-up',
+    name: 'Fan ↑',
+    category: 'force',
+    color: '#58c4a0',
+    blurb: 'Blows a steady wind upward.',
+    sim: {
+      kind: 'solid',
+      heatCap: 4,
+      density: 22,
+      conduct: 0.3,
+      temp: 293,
+      wind: [0, 1],
+      porous: true,
+      fill: 1,
+    },
+  },
+  {
+    id: 'fan-down',
+    name: 'Fan ↓',
+    category: 'force',
+    color: '#58b0c4',
+    blurb: 'Blows a steady wind downward.',
+    sim: {
+      kind: 'solid',
+      heatCap: 4,
+      density: 22,
+      conduct: 0.3,
+      temp: 293,
+      wind: [0, -1],
+      porous: true,
+      fill: 1,
+    },
+  },
+  {
+    id: 'fan-left',
+    name: 'Fan ←',
+    category: 'force',
+    color: '#8fc458',
+    blurb: 'Blows a steady wind to the left.',
+    sim: {
+      kind: 'solid',
+      heatCap: 4,
+      density: 22,
+      conduct: 0.3,
+      temp: 293,
+      wind: [-1, 0],
+      porous: true,
+      fill: 1,
+    },
+  },
+  {
+    id: 'fan-right',
+    name: 'Fan →',
+    category: 'force',
+    color: '#c4b458',
+    blurb: 'Blows a steady wind to the right.',
+    sim: {
+      kind: 'solid',
+      heatCap: 4,
+      density: 22,
+      conduct: 0.3,
+      temp: 293,
+      wind: [1, 0],
+      porous: true,
+      fill: 1,
+    },
+  },
   // --- rigid / tools ---
   {
     id: 'box',
     name: 'Box',
     category: 'rigid',
     color: '#c77dff',
-    blurb: 'A physics crate (Havok).',
+    blurb: 'A wooden crate (Havok). Floats in water, rides the wind.',
+  },
+  {
+    id: 'ironbox',
+    name: 'Iron box',
+    category: 'rigid',
+    color: '#8d93a8',
+    blurb: 'A heavy crate. Sinks through water and sand.',
+  },
+  {
+    id: 'ball',
+    name: 'Ball',
+    category: 'rigid',
+    color: '#e64d5a',
+    blurb: 'A bouncy rubber ball that floats on water.',
+  },
+  {
+    id: 'plank',
+    name: 'Plank',
+    category: 'rigid',
+    color: '#9e6b38',
+    blurb: 'A long wooden board. Bridges gaps, burns, and breaks in blasts.',
+  },
+  {
+    id: 'rope',
+    name: 'Rope',
+    category: 'rigid',
+    color: '#b8a070',
+    blurb: 'A chain of jointed links (Havok constraints). Drape it over anything.',
+  },
+  {
+    id: 'motor',
+    name: 'Motor',
+    category: 'rigid',
+    color: '#6f9bd0',
+    blurb: 'A paddle on a motorised hinge. Stirs liquids, flings sand, drives air.',
+  },
+  {
+    id: 'seesaw',
+    name: 'See-saw',
+    category: 'rigid',
+    color: '#b5803f',
+    blurb: 'A beam balanced on a free hinge. Load one end and watch it tip.',
   },
   {
     id: 'eraser',
