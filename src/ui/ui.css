@@ -1,0 +1,125 @@
+:root {
+  --ui-bg: #181826;
+  --ui-fg: #ececf4;
+  --ui-border: #34344d;
+  --ui-accent: #f2c14e;
+  --ui-success: #5bd18b;
+  --ui-warning: #f08a4b;
+}
+
+#toasts {
+  position: fixed;
+  left: 50%;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  z-index: 1000;
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(92vw, 480px);
+  padding: 10px 14px;
+  border: 1px solid var(--ui-border);
+  border-left: 4px solid var(--ui-accent);
+  border-radius: 8px;
+  background: var(--ui-bg);
+  color: var(--ui-fg);
+  font:
+    14px/1.4 system-ui,
+    sans-serif;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 50%);
+  animation: toast-in 180ms ease-out;
+}
+.toast-success {
+  border-left-color: var(--ui-success);
+}
+.toast-warning {
+  border-left-color: var(--ui-warning);
+}
+.toast-out {
+  animation: toast-out 180ms ease-in forwards;
+}
+.toast button {
+  font: inherit;
+  color: var(--ui-accent);
+  background: none;
+  border: 0;
+  cursor: pointer;
+  padding: 2px 6px;
+  font-weight: 600;
+}
+.toast .toast-close {
+  color: var(--ui-fg);
+  opacity: 0.6;
+  font-size: 18px;
+  line-height: 1;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+@keyframes toast-out {
+  to {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .toast,
+  .toast-out {
+    animation: none;
+  }
+}
+
+.app-dialog {
+  max-width: min(92vw, 420px);
+  padding: 20px 22px;
+  border: 1px solid var(--ui-border);
+  border-radius: 12px;
+  background: var(--ui-bg);
+  color: var(--ui-fg);
+  font:
+    14px/1.5 system-ui,
+    sans-serif;
+}
+.app-dialog::backdrop {
+  background: rgb(0 0 0 / 60%);
+}
+.app-dialog h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+.app-dialog p {
+  margin: 0 0 18px;
+}
+.app-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.app-dialog button {
+  font: inherit;
+  padding: 7px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-border);
+  background: transparent;
+  color: var(--ui-fg);
+  cursor: pointer;
+}
+.app-dialog button.primary {
+  background: var(--ui-accent);
+  border-color: var(--ui-accent);
+  color: #1a1a1a;
+  font-weight: 600;
+}
